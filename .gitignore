@@ -1,0 +1,4 @@
+/hello-armv7
+/target/
+*.key
+*.pem
