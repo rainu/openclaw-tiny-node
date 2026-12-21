@@ -98,17 +98,38 @@ def run():
                 send_frame(conn,rejected)
                 result=recv_frame(conn);assert not result['params']['ok'] and result['params']['error']['code']=='INVALID_REQUEST',result
                 send_frame(conn,{'type':'res','id':result['id'],'ok':True,'payload':{}})
-                print(('router' if remote else 'native')+' mock WSS signature, stdout/stderr/exit: PASS')
                 conn.close()
+                if True:
+                    again=ctx.wrap_socket(listener.accept()[0],server_side=True)
+                    again.settimeout(8)
+                    data=b''
+                    while b'\r\n\r\n' not in data: data+=again.recv(1)
+                    key=[x.split(':',1)[1].strip() for x in data.decode().split('\r\n') if x.lower().startswith('sec-websocket-key:')][0]
+                    accept=base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+                    again.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n').encode())
+                    nonce='second-nonce';ts=int(time.time()*1000)
+                    send_frame(again,{'type':'event','event':'connect.challenge','payload':{'nonce':nonce,'ts':ts}})
+                    reconnected=recv_frame(again)
+                    assert reconnected['method']=='connect'
+                    p2=reconnected['params'];d2=p2['device']
+                    assert d2['id']==d['id'] and p2['auth']['token']=='mock-token'
+                    signed='|'.join(['v3',d2['id'],p2['client']['id'],p2['client']['mode'],p2['role'],'',str(ts),'mock-token',nonce,p2['client']['platform'],p2['client']['deviceFamily']])
+                    Ed25519PublicKey.from_public_bytes(raw).verify(base64.urlsafe_b64decode(d2['signature']+'=='),signed.encode())
+                    send_frame(again,{'type':'res','id':reconnected['id'],'ok':True,'payload':{'type':'hello-ok','auth':{'role':'node','scopes':[],'deviceToken':'mock-token'}}})
+                    again.close()
+                print(('router' if remote else 'native')+' mock WSS signature, stdout/stderr/exit'+' and reconnect'+': PASS')
             except BaseException as e: errors.append(e)
         thread=threading.Thread(target=server);thread.start()
         if remote:
-            command=f'mkdir -m 700 -p /tmp/nyx-tiny-mock-state; SSL_CERT_FILE=/tmp/nyx-tiny-mock.crt /tmp/nyx-tiny-node-armv7 --url wss://{name}:{port}/ --state-dir /tmp/nyx-tiny-mock-state --allow-exec'
+            command=f'mkdir -m 700 -p /tmp/nyx-tiny-mock-state; timeout 8 env SSL_CERT_FILE=/tmp/nyx-tiny-mock.crt /tmp/nyx-tiny-node-armv7 --url wss://{name}:{port}/ --state-dir /tmp/nyx-tiny-mock-state --allow-exec'
             p=subprocess.run(['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
                               router,command],capture_output=True,text=True,timeout=15)
         else:
             env=dict(os.environ,SSL_CERT_FILE=str(td/'server.crt'))
-            p=subprocess.run([str(ROOT/'tiny-node-native'),'--url',f'wss://{name}:{port}/','--state-dir',str(state),'--allow-exec'],env=env,capture_output=True,text=True,timeout=15)
+            try:
+                p=subprocess.run([str(ROOT/'tiny-node-native'),'--url',f'wss://{name}:{port}/','--state-dir',str(state),'--allow-exec'],env=env,capture_output=True,text=True,timeout=5)
+            except subprocess.TimeoutExpired as e:
+                p=e
         thread.join(timeout=3)
         if errors: raise errors[0]
         if remote:
@@ -118,6 +139,9 @@ def run():
         else:
             assert (state/'device-token').read_text()=='mock-token'
             assert ((state/'device-key.pem').stat().st_mode & 0o777)==0o600
-        assert p.returncode==1 and 'WebSocket disconnected' in p.stderr,p.stderr
+        if not remote:
+            assert isinstance(p,subprocess.TimeoutExpired),p
+        else:
+            assert p.returncode==124 and 'WebSocket disconnected; reconnecting' in p.stderr,(p.returncode,p.stderr)
 
 if __name__=='__main__': run()

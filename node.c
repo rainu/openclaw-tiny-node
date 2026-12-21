@@ -281,11 +281,12 @@ static int parse_url(const char *u) {
   snprintf(path, sizeof(path), "%s", slash ? slash : "/");
   return 0;
 }
-static void connect_tls(void) {
+static int connect_tls(void) {
+  SSL_CTX *ctx = NULL;
   struct addrinfo hints = {.ai_socktype = SOCK_STREAM}, *ai = NULL, *it;
   int fd = -1;
   if (getaddrinfo(host, port, &hints, &ai))
-    die("DNS failed");
+    return -1;
   for (it = ai; it; it = it->ai_next) {
     fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
     if (fd >= 0 && connect(fd, it->ai_addr, it->ai_addrlen) == 0)
@@ -296,26 +297,28 @@ static void connect_tls(void) {
   }
   freeaddrinfo(ai);
   if (fd < 0)
-    die("TCP connect failed");
-  SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    return -1;
+  ctx = SSL_CTX_new(TLS_client_method());
   if (!ctx)
-    die("SSL context failed");
+    goto fail;
   SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
   if (SSL_CTX_set_default_verify_paths(ctx) != 1)
-    die("CA bundle unavailable");
+    goto fail;
   tls = SSL_new(ctx);
   SSL_CTX_free(ctx);
+  ctx = NULL;
   if (!tls)
-    die("SSL allocation failed");
+    goto fail;
   SSL_set_tlsext_host_name(tls, host);
   X509_VERIFY_PARAM_set1_host(SSL_get0_param(tls), host, 0);
   SSL_set_fd(tls, fd);
+  fd = -1;
   if (SSL_connect(tls) != 1 || SSL_get_verify_result(tls) != X509_V_OK)
-    die("TLS verification failed");
+    goto fail;
   unsigned char nonce[16];
   char key[32], accept[64], combined[128];
   if (RAND_bytes(nonce, sizeof(nonce)) != 1)
-    die("random failed");
+    goto fail;
   EVP_EncodeBlock((unsigned char *)key, nonce, 16);
   snprintf(combined, sizeof(combined), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
            key);
@@ -329,12 +332,12 @@ static void connect_tls(void) {
       "Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
       path, host, key);
   if (n < 0 || n >= (int)sizeof(req) || ssl_write_all(req, n))
-    die("WebSocket upgrade send failed");
+    goto fail;
   char resp[4096];
   size_t len = 0;
   while (len < sizeof(resp) - 1) {
     if (ssl_read_all(resp + len, 1))
-      die("WebSocket upgrade read failed");
+      goto fail;
     len++;
     if (len >= 4 && !memcmp(resp + len - 4, "\r\n\r\n", 4))
       break;
@@ -342,7 +345,18 @@ static void connect_tls(void) {
   resp[len] = 0;
   if (len >= sizeof(resp) - 1 || strncmp(resp, "HTTP/1.1 101 ", 13) ||
       !strstr(resp, "Upgrade: websocket") || !strstr(resp, accept))
-    die("WebSocket upgrade rejected");
+    goto fail;
+  return 0;
+fail:
+  if (ctx)
+    SSL_CTX_free(ctx);
+  if (tls) {
+    SSL_free(tls);
+    tls = NULL;
+  }
+  if (fd >= 0)
+    close(fd);
+  return -1;
 }
 static json_object *request(const char *method, json_object *params) {
   json_object *r = json_object_new_object();
@@ -691,51 +705,65 @@ int main(int argc, char **argv) {
         read_file(bootstrap_path, bootstrap, sizeof(bootstrap)) <= 0)
       die("bootstrap token file unreadable or permissions invalid");
   }
-  connect_tls();
-  int connected = 0;
+  int failures = 0;
   for (;;) {
-    char *b = ws_recv();
-    if (!b)
-      die("WebSocket disconnected");
-    json_object *f = json_tokener_parse(b);
-    free(b);
-    if (!f)
+    if (connect_tls()) {
+      if (failures < 5)
+        failures++;
+      fprintf(stderr, "tiny-node: connection failed; retrying\n");
+      sleep(1U << failures);
       continue;
-    const char *type = jstr(f, "type");
-    if (type && !strcmp(type, "event")) {
-      const char *event = jstr(f, "event");
-      json_object *p = jget(f, "payload");
-      if (event && !strcmp(event, "connect.challenge")) {
-        const char *nonce = jstr(p, "nonce");
-        json_object *t = jget(p, "ts");
-        if (!nonce || !t || !json_object_is_type(t, json_type_int))
-          die("invalid challenge");
-        connect_frame(nonce, json_object_get_int64(t), bootstrap);
-      } else if (connected && event && !strcmp(event, "node.invoke.request"))
-        invoke(p);
-    } else if (type && !strcmp(type, "res") && !connected) {
-      json_object *ok = jget(f, "ok");
-      if (!ok || !json_object_get_boolean(ok)) {
-        json_object *e = jget(f, "error");
-        fprintf(stderr, "tiny-node: connect rejected: %s\n",
-                jstr(e, "code") ? jstr(e, "code") : "unknown");
-        exit(2);
-      }
-      json_object *p = jget(f, "payload");
-      if (!p || strcmp(jstr(p, "type") ? jstr(p, "type") : "", "hello-ok"))
-        die("invalid hello");
-      const char *new_token = jstr(jget(p, "auth"), "deviceToken");
-      if (new_token && *new_token && strcmp(new_token, token)) {
-        char file[600];
-        snprintf(file, sizeof(file), "%s/device-token", state_dir);
-        if (save_file(file, new_token))
-          die("cannot persist device token");
-        snprintf(token, sizeof(token), "%s", new_token);
-      }
-      connected = 1;
-      fprintf(stderr, "tiny-node: connected, id %.12s...\n", device_id);
     }
-    json_object_put(f);
+    failures = 0;
+    int connected = 0;
+    for (;;) {
+      char *b = ws_recv();
+      if (!b)
+        break;
+      json_object *f = json_tokener_parse(b);
+      free(b);
+      if (!f)
+        continue;
+      const char *type = jstr(f, "type");
+      if (type && !strcmp(type, "event")) {
+        const char *event = jstr(f, "event");
+        json_object *p = jget(f, "payload");
+        if (event && !strcmp(event, "connect.challenge")) {
+          const char *nonce = jstr(p, "nonce");
+          json_object *t = jget(p, "ts");
+          if (!nonce || !t || !json_object_is_type(t, json_type_int))
+            die("invalid challenge");
+          connect_frame(nonce, json_object_get_int64(t), bootstrap);
+        } else if (connected && event && !strcmp(event, "node.invoke.request"))
+          invoke(p);
+      } else if (type && !strcmp(type, "res") && !connected) {
+        json_object *ok = jget(f, "ok");
+        if (!ok || !json_object_get_boolean(ok)) {
+          json_object *e = jget(f, "error");
+          fprintf(stderr, "tiny-node: connect rejected: %s\n",
+                  jstr(e, "code") ? jstr(e, "code") : "unknown");
+          exit(2);
+        }
+        json_object *p = jget(f, "payload");
+        if (!p || strcmp(jstr(p, "type") ? jstr(p, "type") : "", "hello-ok"))
+          die("invalid hello");
+        const char *new_token = jstr(jget(p, "auth"), "deviceToken");
+        if (new_token && *new_token && strcmp(new_token, token)) {
+          char file[600];
+          snprintf(file, sizeof(file), "%s/device-token", state_dir);
+          if (save_file(file, new_token))
+            die("cannot persist device token");
+          snprintf(token, sizeof(token), "%s", new_token);
+        }
+        connected = 1;
+        fprintf(stderr, "tiny-node: connected, id %.12s...\n", device_id);
+      }
+      json_object_put(f);
+    }
+    SSL_free(tls);
+    tls = NULL;
+    fprintf(stderr, "tiny-node: WebSocket disconnected; reconnecting\n");
+    sleep(1);
   }
   return 0;
 }

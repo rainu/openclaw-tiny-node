@@ -3,7 +3,7 @@
 Experimental, small OpenClaw protocol-v4 process node for ARMv7/musl OpenWrt.
 
 **Status:** foreground prototype, not a persistent service. The stripped router
-executable is **22,028 bytes** (2026-12-21 build). This excludes the four shared
+executable is **21,896 bytes** (2026-12-21 build). This excludes the four shared
 libraries already present on the test router: `libssl.so.3`, `libcrypto.so.3`,
 `libjson-c.so.5`, and musl `libc.so`. The earlier libc-only `hello.c` was 3,204
 bytes; it is only a platform smoke test.
@@ -17,8 +17,13 @@ mode 0700. `--allow-exec` explicitly opts into remote process execution. The
 Gateway still gates pairing, the approved command surface and its own exec
 tool policy.
 
-This prototype intentionally **does not** support stdin, PTY, cancellation,
-streaming progress, reconnect, or node-local allowlists. It rejects
+It reconnects after transport loss with bounded retry backoff and the same
+signed device identity and persisted token. This was verified on the router
+against a mock Gateway. The node still processes one request at a time; it
+intentionally **does not** support stdin, PTY, interactive cancellation,
+streaming progress, or node-local allowlists. A per-command timeout kills
+the process group. OpenClaw's ordinary system.run request is an argv-based,
+non-interactive operation, so stdin is not required for that path. It rejects
 approval-backed `system.run` requests rather than pretending to enforce an
 approval snapshot; only the node's explicit local full/off mode is implemented.
 Do not use it as an unattended or generally trusted production node yet.
@@ -38,7 +43,7 @@ behavior on the exact target. The test build used OpenSSL 3.6 headers and ran
 against OpenWrt OpenSSL 3.5.7; do not assume future ABI compatibility.
 
 `test_mock.py` verifies TLS, challenge signature, prepare and process responses,
-token persistence, environment handling and rejection of dangerous env keys.
+token persistence, reconnect, environment handling and rejection of dangerous env keys.
 Locally run `python3 test_mock.py` after compiling `tiny-node-native`. For the
 router test, copy only the ARM binary to `/tmp`, then run the test from the Pi
 with `TINY_TEST_PI_DNS`, `TINY_TEST_PI_BIND`, and `TINY_TEST_ROUTER_SSH` set to
