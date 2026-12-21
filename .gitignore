@@ -2,3 +2,7 @@
 /target/
 *.key
 *.pem
+/build/
+/tiny-node-native
+/tiny-node-armv7
+__pycache__/
