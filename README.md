@@ -149,6 +149,15 @@ layout and how to test on a real router.
 
 On 2026-12-22 the 33,140-byte router build passed the native and router mock
 tests and, paired with a real Gateway, executed `echo Hello World` on the
-router via `exec host=node` in the default mode. A human-approved run in
-`--require-approval` mode against a real Gateway has not been verified yet;
-that path is covered by the mock tests only.
+router via `exec host=node` in the default mode.
+
+In `--require-approval` mode, `exec host=node` with
+`/bin/busybox echo …` raised an approval request in the Control UI; after it
+was approved there, the Gateway sent `approved=true`,
+`approvalDecision=allow-once` with the prepared plan, and the node verified
+the binding and ran the command. A live denial or expiry was not exercised;
+those paths are covered by the mock tests.
+
+The node trusts the Gateway's approval fields: it cannot tell whether a
+human or a Gateway-side policy produced an `allow-once`. Keep the Gateway's
+own approval policy as strict as the node requires.
