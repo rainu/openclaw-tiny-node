@@ -58,7 +58,8 @@ static int read_file(const char *p, char *out, size_t cap) {
 }
 static int save_file(const char *p, const char *s) {
   char tmp[640];
-  if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", p, (long)getpid()) >= (int)sizeof(tmp))
+  if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", p, (long)getpid()) >=
+      (int)sizeof(tmp))
     return -1;
   int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
   if (fd < 0)
@@ -493,7 +494,8 @@ static void clear_pending(void) {
   pending_exe[0] = 0;
   pending_deadline = 0;
 }
-static int hash_file(const char *path, unsigned char digest[SHA256_DIGEST_LENGTH]) {
+static int hash_file(const char *path,
+                     unsigned char digest[SHA256_DIGEST_LENGTH]) {
   FILE *f = fopen(path, "rb");
   if (!f)
     return -1;
@@ -506,7 +508,8 @@ static int hash_file(const char *path, unsigned char digest[SHA256_DIGEST_LENGTH
   ok = ok && !ferror(f);
   unsigned int len = 0;
   if (ok)
-    ok = EVP_DigestFinal_ex(ctx, digest, &len) == 1 && len == SHA256_DIGEST_LENGTH;
+    ok = EVP_DigestFinal_ex(ctx, digest, &len) == 1 &&
+         len == SHA256_DIGEST_LENGTH;
   EVP_MD_CTX_free(ctx);
   fclose(f);
   return ok ? 0 : -1;
@@ -517,9 +520,9 @@ static int direct_executable(const char *input, char out[PATH_MAX],
     return -1;
   const char *base = strrchr(out, '/');
   base = base ? base + 1 : out;
-  const char *blocked[] = {"sh", "ash", "bash", "dash", "zsh", "fish", "env",
-                           "python", "python3", "perl", "ruby",
-                           "node", "lua", "php", "awk", "sed", NULL};
+  const char *blocked[] = {"sh",  "ash",    "bash",    "dash", "zsh",  "fish",
+                           "env", "python", "python3", "perl", "ruby", "node",
+                           "lua", "php",    "awk",     "sed",  NULL};
   for (int i = 0; blocked[i]; i++)
     if (!strcmp(base, blocked[i]))
       return -1;
@@ -547,8 +550,7 @@ static json_object *approval_snapshot(void) {
 }
 static int is_simple_word(unsigned char c) {
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-         (c >= '0' && c <= '9') || c == '/' || c == '.' ||
-         c == '_' || c == '-';
+         (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '_' || c == '-';
 }
 static json_object *parse_simple_shell_command(const char *text) {
   if (!text || strlen(text) > 8192)
@@ -572,7 +574,8 @@ static json_object *parse_simple_shell_command(const char *text) {
       json_object_put(av);
       return NULL;
     }
-    json_object_array_add(av, json_object_new_string_len(start, (int)(p - start)));
+    json_object_array_add(av,
+                          json_object_new_string_len(start, (int)(p - start)));
   }
   if (!json_object_array_length(av)) {
     json_object_put(av);
@@ -586,16 +589,30 @@ static int is_shell_wrapper(json_object *av) {
     return 0;
   json_object *program_json = json_object_array_get_idx(av, 0);
   json_object *flag_json = json_object_array_get_idx(av, 1);
-  const char *program = program_json && json_object_is_type(program_json, json_type_string)
-                            ? json_object_get_string(program_json) : NULL;
-  const char *flag = flag_json && json_object_is_type(flag_json, json_type_string)
-                         ? json_object_get_string(flag_json) : NULL;
+  const char *program =
+      program_json && json_object_is_type(program_json, json_type_string)
+          ? json_object_get_string(program_json)
+          : NULL;
+  const char *flag =
+      flag_json && json_object_is_type(flag_json, json_type_string)
+          ? json_object_get_string(flag_json)
+          : NULL;
   if (!program || !flag || (strcmp(flag, "-c") && strcmp(flag, "-lc")))
     return 0;
   const char *base = strrchr(program, '/');
   base = base ? base + 1 : program;
-  return !strcmp(base, "sh") || !strcmp(base, "ash") ||
-         !strcmp(base, "bash") || !strcmp(base, "dash");
+  return !strcmp(base, "sh") || !strcmp(base, "ash") || !strcmp(base, "bash") ||
+         !strcmp(base, "dash");
+}
+// Release temporary command data on a failed prepare without changing pending
+// state.
+static const char *prepare_error(json_object *owned, json_object *pinned,
+                                 const char *message) {
+  if (pinned)
+    json_object_put(pinned);
+  if (owned)
+    json_object_put(owned);
+  return message;
 }
 static const char *prepare_approval(json_object *params, json_object *plan) {
   if (pending_plan && time(NULL) <= pending_deadline)
@@ -609,52 +626,52 @@ static const char *prepare_approval(json_object *params, json_object *plan) {
   if (is_shell_wrapper(av)) {
     json_object *text = json_object_array_get_idx(av, 2);
     owned = text && json_object_is_type(text, json_type_string)
-                ? parse_simple_shell_command(json_object_get_string(text)) : NULL;
+                ? parse_simple_shell_command(json_object_get_string(text))
+                : NULL;
     if (!owned)
       return "approval supports only simple direct shell commands";
     av = owned;
   }
   if (!valid_env(env))
-    { if (owned) json_object_put(owned); return "environment override rejected"; }
+    return prepare_error(owned, NULL, "environment override rejected");
   char exe[PATH_MAX], cwd[PATH_MAX];
   unsigned char digest[SHA256_DIGEST_LENGTH];
   json_object *first = json_object_array_get_idx(av, 0);
   if (!first || !json_object_is_type(first, json_type_string) ||
       direct_executable(json_object_get_string(first), exe, digest))
-    { if (owned) json_object_put(owned); return "approval requires a stable direct executable"; }
+    return prepare_error(owned, NULL,
+                         "approval requires a stable direct executable");
   const char *exe_base = strrchr(exe, '/');
   exe_base = exe_base ? exe_base + 1 : exe;
   if (!strcmp(exe_base, "busybox")) {
     json_object *applet = json_object_array_length(av) > 1
-                              ? json_object_array_get_idx(av, 1) : NULL;
+                              ? json_object_array_get_idx(av, 1)
+                              : NULL;
     const char *name = applet && json_object_is_type(applet, json_type_string)
-                           ? json_object_get_string(applet) : NULL;
+                           ? json_object_get_string(applet)
+                           : NULL;
     if (!name || (strcmp(name, "echo") && strcmp(name, "printf") &&
                   strcmp(name, "true") && strcmp(name, "false") &&
                   strcmp(name, "id") && strcmp(name, "uname")))
-      { if (owned) json_object_put(owned); return "BusyBox applet not supported for approval"; }
+      return prepare_error(owned, NULL,
+                           "BusyBox applet not supported for approval");
   }
   const char *requested_cwd = jstr(params, "cwd");
   if (!realpath(requested_cwd ? requested_cwd : ".", cwd))
-    { if (owned) json_object_put(owned); return "approval working directory unavailable"; }
+    return prepare_error(owned, NULL, "approval working directory unavailable");
   struct stat st;
   if (stat(cwd, &st) || !S_ISDIR(st.st_mode))
-    { if (owned) json_object_put(owned); return "approval working directory invalid"; }
+    return prepare_error(owned, NULL, "approval working directory invalid");
   json_object *pinned = json_object_new_array();
   json_object_array_add(pinned, json_object_new_string(exe));
   for (size_t i = 1; i < json_object_array_length(av); i++) {
     json_object *v = json_object_array_get_idx(av, i);
-    if (!v || !json_object_is_type(v, json_type_string)) {
-      json_object_put(pinned);
-      if (owned) json_object_put(owned);
-      return "command arguments invalid";
-    }
+    if (!v || !json_object_is_type(v, json_type_string))
+      return prepare_error(owned, pinned, "command arguments invalid");
     const char *arg = json_object_get_string(v);
-    if (strchr(arg, '\n') || strchr(arg, '\r')) {
-      json_object_put(pinned);
-      if (owned) json_object_put(owned);
-      return "multiline arguments unsupported for approval";
-    }
+    if (strchr(arg, '\n') || strchr(arg, '\r'))
+      return prepare_error(owned, pinned,
+                           "multiline arguments unsupported for approval");
     json_object_array_add(pinned, json_object_get(v));
   }
   json_object_object_add(plan, "argv", pinned);
@@ -663,9 +680,13 @@ static const char *prepare_approval(json_object *params, json_object *plan) {
   addstr(plan, "commandText", command);
   free(command);
   json_object_object_add(plan, "commandPreview", json_object_new_null());
-  json_object *agent = jget(params, "agentId"), *session = jget(params, "sessionKey");
-  json_object_object_add(plan, "agentId", agent ? json_object_get(agent) : json_object_new_null());
-  json_object_object_add(plan, "sessionKey", session ? json_object_get(session) : json_object_new_null());
+  json_object *agent = jget(params, "agentId"),
+              *session = jget(params, "sessionKey");
+  json_object_object_add(
+      plan, "agentId", agent ? json_object_get(agent) : json_object_new_null());
+  json_object_object_add(plan, "sessionKey",
+                         session ? json_object_get(session)
+                                 : json_object_new_null());
   json_object_object_add(plan, "policySnapshot", approval_snapshot());
   pending_plan = json_object_get(plan);
   if (env)
@@ -691,7 +712,8 @@ static int verify_approval(json_object *params) {
   json_object *approved = jget(params, "approved");
   if (jget(params, "approvalSource") ||
       !((approved && json_object_get_boolean(approved)) ||
-        (decision && (!strcmp(decision, "allow-once") || !strcmp(decision, "allow-always")))))
+        (decision && (!strcmp(decision, "allow-once") ||
+                      !strcmp(decision, "allow-always")))))
     return 0;
   json_object *given = jget(params, "systemRunPlan");
   json_object *command = jget(params, "command");
@@ -699,7 +721,8 @@ static int verify_approval(json_object *params) {
       !json_object_equal(command, jget(pending_plan, "argv")) ||
       !same_optional(jget(params, "cwd"), jget(pending_plan, "cwd")) ||
       !same_optional(jget(params, "agentId"), jget(pending_plan, "agentId")) ||
-      !same_optional(jget(params, "sessionKey"), jget(pending_plan, "sessionKey")) ||
+      !same_optional(jget(params, "sessionKey"),
+                     jget(pending_plan, "sessionKey")) ||
       !same_optional(jget(params, "env"), pending_env))
     return 0;
   struct stat st;
@@ -707,7 +730,8 @@ static int verify_approval(json_object *params) {
   const char *cwd = jstr(pending_plan, "cwd");
   char resolved[PATH_MAX];
   if (!cwd || !realpath(cwd, resolved) || strcmp(cwd, resolved) ||
-      stat(cwd, &st) || st.st_dev != pending_cwd_dev || st.st_ino != pending_cwd_ino ||
+      stat(cwd, &st) || st.st_dev != pending_cwd_dev ||
+      st.st_ino != pending_cwd_ino ||
       direct_executable(pending_exe, resolved, digest) ||
       strcmp(resolved, pending_exe) ||
       memcmp(digest, pending_hash, sizeof(digest)))
@@ -872,8 +896,12 @@ static void invoke(json_object *p) {
         json_object_object_add(plan, "commandPreview", json_object_new_null());
         json_object *agent = jget(params, "agentId"),
                     *session = jget(params, "sessionKey");
-        json_object_object_add(plan, "agentId", agent ? json_object_get(agent) : json_object_new_null());
-        json_object_object_add(plan, "sessionKey", session ? json_object_get(session) : json_object_new_null());
+        json_object_object_add(plan, "agentId",
+                               agent ? json_object_get(agent)
+                                     : json_object_new_null());
+        json_object_object_add(plan, "sessionKey",
+                               session ? json_object_get(session)
+                                       : json_object_new_null());
       }
       if (err) {
         json_object_put(plan);
@@ -896,8 +924,10 @@ static void invoke(json_object *p) {
     json_object *approved = jget(params, "approved");
     if (approval_mode && !verify_approval(params))
       err = "SYSTEM_RUN_DENIED: approval missing, changed, or expired";
-    else if (!approval_mode && ((approved && json_object_get_boolean(approved)) ||
-        jstr(params, "approvalSource") || jstr(params, "approvalDecision")))
+    else if (!approval_mode &&
+             ((approved && json_object_get_boolean(approved)) ||
+              jstr(params, "approvalSource") ||
+              jstr(params, "approvalDecision")))
       err = "approval-backed execution is not supported by this node";
     else if (pty && json_object_get_boolean(pty))
       err = "PTY unsupported";

@@ -3,8 +3,8 @@
 Experimental, small OpenClaw protocol-v4 process node for ARMv7/musl OpenWrt.
 
 **Status:** foreground prototype, not a persistent service. The stripped router
-executable is **27,964 bytes** (2026-12-22 build). This excludes the four shared
-libraries already present on the test router: `libssl.so.3`, `libcrypto.so.3`,
+executable is **27,996 bytes** (2026-12-22 refactor build). This excludes
+the four shared libraries already present on the test router: `libssl.so.3`, `libcrypto.so.3`,
 `libjson-c.so.5`, and musl `libc.so`. The earlier libc-only `hello.c` was 3,204
 bytes; it is only a platform smoke test.
 
@@ -41,6 +41,14 @@ flag the original explicit `--allow-exec` full/off mode remains available and
 approval-backed requests are rejected. Do not use this as an unattended or
 generally trusted production node yet.
 
+## Source style
+
+Readability takes priority over squeezing the C source: the size target applies
+to the compiled ARM binary (under 1 MB), not to source line count. Keep the
+checked-in code formatted with `clang-format` using `.clang-format`. The
+`goto fail` in TLS setup is an intentional shared C cleanup path for partially
+initialized resources; avoid replacing it with duplicated cleanup.
+
 ## Build
 
 Build and run tools in the isolated playground, not in the Gateway container.
@@ -70,9 +78,10 @@ test uses only `/tmp`; it does not pair with a real Gateway.
 
 On 2026-12-22, a temporary router process paired with the real Gateway over
 verified WSS. The declared `system.run.prepare`/`system.run` surface was
-approved separately, and Gateway `exec host=node` returned `Hello World` from
-the router in full/off mode. The test did not install a service or alter router
-configuration. In `--require-approval` mode, a real Gateway exec produced a
+approved separately. Gateway `exec host=node` executed `echo Hello World`
+on the router and returned `Hello World` in full/off mode. The same check
+passed again with the 27,996-byte refactor build. The test did not install a
+service or alter router configuration. In `--require-approval` mode, a real Gateway exec produced a
 pending per-command approval, but the tool call timed out before human
 resolution; **approved live execution remains unverified**. Native and router
 mock tests cover the approval path only. Pairing leaves a Gateway device record
