@@ -4,13 +4,16 @@ A minimal [OpenClaw](https://github.com/openclaw/openclaw) node for small
 Linux devices such as OpenWrt routers. It connects to an OpenClaw Gateway and
 lets the Gateway run non-interactive processes on the device
 (`system.run.prepare` / `system.run`), just like `exec host=node` on a full
-node, in a **~33 KB** executable.
+node, in a **~36 KB** executable.
 
 - Certificate-verified WSS, Ed25519 device identity, OpenClaw protocol v4
 - Gateway pairing with a one-time bootstrap token, persisted device token
 - Automatic reconnect with backoff
 - argv execution without an implicit shell; stdout, stderr, exit code,
   timeout and output truncation are reported back
+- Up to 8 commands run in parallel; the connection stays responsive while
+  they run
+- Host stats (CPU count, load, memory, disk) for the Control UI node meters
 - Optional `--require-approval` mode with per-command Gateway approval for a
   restricted command subset
 
@@ -90,8 +93,14 @@ node, for example `exec host=node` with this node selected. Each request is
 executed as an argv vector, with `cwd`, `env` (loader and interpreter hooks
 such as `PATH`, `LD_*`, `PYTHONPATH` are rejected) and `timeoutMs` (default
 30 min, max 60 min). stdin is `/dev/null`; on timeout the whole process group
-is killed. Output is capped at 200,000 bytes in total. Requests are handled
-one at a time.
+is killed. Output is capped at 200,000 bytes per command.
+
+Commands run in parallel, up to 8 at a time; a further request is answered
+immediately with `too many concurrent commands`. A single `poll()` loop
+serves the Gateway connection and all running commands, so pings and new
+requests are handled while long commands run. If the connection drops,
+running commands are killed because their results can no longer be
+delivered.
 
 The Gateway's own exec policy still applies. In the default mode the node
 reports `security=full, ask=off`, i.e. it trusts the Gateway's decision.
@@ -104,8 +113,9 @@ explicitly approved for exactly the plan the node prepared:
 - argv, working directory, agent/session and environment must match;
 - the executable is pinned by path **and content hash**, the working
   directory by device/inode; any change in between denies the run;
-- a plan is single-use, only one can be pending, and it expires after
-  30 minutes or on disconnect.
+- a plan is single-use and expires after 30 minutes or on disconnect; up to
+  8 plans can be pending at once (a request the Gateway denied never reaches
+  the node, so its plan simply expires or is evicted as the oldest).
 
 To keep this binding sound, only a conservative subset is accepted: an
 absolute path to a regular, non-writable, non-script executable, no shell or
@@ -113,6 +123,16 @@ interpreter (`sh`, `python`, `awk`, …), BusyBox only for `echo`, `printf`,
 `true`, `false`, `id`, `uname`. Shell input from `exec` is accepted only if it
 is plain whitespace-separated words; quotes, pipes, redirection, variables and
 command chaining are rejected.
+
+## Host stats
+
+Right after connecting and then every 60 seconds the node sends
+`node.event` / `node.host.stats` with `cpuCount`, `loadAverage` (1/5/15 min,
+omitted when all three are 0), `memoryTotalBytes` / `memoryFreeBytes`
+(`MemAvailable` from `/proc/meminfo`) and `diskTotalBytes` /
+`diskAvailableBytes` of the volume holding `$HOME` (or `/`). The Gateway
+shows them as `hostStats` in `openclaw nodes describe` and as node meters in
+the Control UI.
 
 ## Security notes
 
@@ -137,7 +157,7 @@ command chaining are rejected.
 
 ```sh
 make            # native build: build/tiny-node-native
-make test       # CLI, mock Gateway and approval tests
+make test       # CLI, mock Gateway, approval and parallelism tests
 make armv7      # router build: build/tiny-node-armv7
 ```
 
@@ -147,16 +167,21 @@ layout and how to test on a real router.
 
 ## Verification status
 
-On 2026-12-22 the 33,140-byte router build passed the native and router mock
-tests and, paired with a real Gateway, executed `echo Hello World` on the
-router via `exec host=node` in the default mode.
+On 2026-12-22 the 36,400-byte router build passed the native (also under
+ASan/UBSan) and router mock tests. Paired with a real Gateway it executed
+`echo Hello World` on the router via `exec host=node`, reported host stats
+that appeared as `hostStats` in `openclaw nodes describe`, and ran a short
+command from one session while a 12-second command from another session
+was still running.
 
 In `--require-approval` mode, `exec host=node` with
 `/bin/busybox echo …` raised an approval request in the Control UI; after it
 was approved there, the Gateway sent `approved=true`,
 `approvalDecision=allow-once` with the prepared plan, and the node verified
-the binding and ran the command. A live denial or expiry was not exercised;
-those paths are covered by the mock tests.
+the binding and ran the command. Denying the request in the Control UI
+stopped it on the Gateway (`user-denied`); the node never received it.
+Node-side denial of changed or missing approvals and expiry are covered by
+the mock tests.
 
 The node trusts the Gateway's approval fields: it cannot tell whether a
 human or a Gateway-side policy produced an `allow-once`. Keep the Gateway's

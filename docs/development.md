@@ -4,15 +4,18 @@
 
 ```
 src/
-  main.c        command line → state checks → connect/serve/reconnect loop
+  main.c        command line → state checks → connect/serve/reconnect;
+                the poll() event loop over socket and command pipes
   cli.c/.h      option parsing, --help/--version text
   config.h      limits, timeouts, protocol constants, exit codes
   transport.c/.h  TLS (verified, SNI, hostname check) + minimal WebSocket
   protocol.c/.h   Gateway request frames, signed connect handshake
   identity.c/.h   Ed25519 device key, device id, device token persistence
   invoke.c/.h     node.invoke.request dispatch, result frames
-  exec.c/.h       argv/env validation, process execution and capture
-  approval.c/.h   --require-approval: prepared-plan pinning and verification
+  exec.c/.h       argv/env validation, job table of parallel commands,
+                  output capture, timeouts
+  approval.c/.h   --require-approval: table of pinned prepared plans
+  hoststats.c/.h  node.host.stats snapshot from /proc and statvfs
   util.c/.h       private files, base64url, json-c helpers, allocation
   log.c/.h        stderr diagnostics, die()
 scripts/
@@ -21,8 +24,10 @@ scripts/
 tests/
   test_cli.py     command-line contract and local state checks
   test_mock.py    mock Gateway: TLS, signature, run results, isolation,
-                  token persistence, reconnect
-  test_approval.py  approval binding, denial, replay, shell rejection
+                  token persistence, reconnect, host stats
+  test_approval.py  approval binding, denial, replay, shell rejection,
+                  several pending plans
+  test_parallel.py  concurrent commands, ping during a run, job limit
 tools/
   platform-smoke.c  libc-only hello world for a new target
 ```
@@ -32,6 +37,18 @@ its header. Keep the code formatted with `make format` (`.clang-format`,
 LLVM style). Readability wins over source size: the size goal applies to the
 stripped router binary (well under 1 MB), not to line count. The `goto fail`
 in `transport_connect` is the intended shared cleanup path.
+
+The node is single-threaded. `main.c` polls the Gateway socket and the
+output pipes of all running commands; `transport_recv()` reads exactly one
+frame per call so a ping never blocks the loop. Pipes are created
+close-on-exec so a command never inherits another command's pipes or the
+Gateway socket. A partially received WebSocket frame is read to its end
+with blocking reads; the Gateway sends whole frames, so this does not stall
+the loop in practice.
+
+For a sanitizer run, build with
+`cc -fsanitize=address,undefined -std=c11 -I/usr/include/json-c src/*.c
+-lssl -lcrypto -ljson-c` and point `TINY_NODE_BIN` at the result.
 
 ## Native build and tests
 
@@ -90,6 +107,7 @@ export TINY_TEST_PI_BIND=192.0.2.10     # address of this host to listen on
 export TINY_TEST_ROUTER_SSH=root@router.lan
 python3 tests/test_mock.py --router
 python3 tests/test_approval.py --router
+python3 tests/test_parallel.py --router
 ```
 
 The tests copy a throwaway certificate to the router, start the binary there
