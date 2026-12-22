@@ -4,7 +4,7 @@
 
 #define TINY_NODE_NAME "tiny-node"
 #ifndef TINY_NODE_VERSION
-#define TINY_NODE_VERSION "0.2.0"
+#define TINY_NODE_VERSION "0.3.0"
 #endif
 
 /* OpenClaw Gateway protocol revision and client identity of this node. */

@@ -23,10 +23,15 @@ src/
 scripts/
   build-armv7.sh  OpenWrt ARMv7 cross build
   link-stubs.py   symbol-only link stubs for stripped OpenWrt libraries
+.github/workflows/ci.yml  native build, format check and tests
+openwrt/
+  tiny-node.init    procd service
+  tiny-node.config  UCI template
 tests/
+  gateway_mock.py shared mock Gateway (TLS, WebSocket, handshake, helpers)
   test_cli.py     command-line contract and local state checks
-  test_mock.py    mock Gateway: TLS, signature, run results, isolation,
-                  token persistence, reconnect, host stats
+  test_mock.py    signed handshake, run results, isolation, host stats,
+                  token persistence, reconnect
   test_approval.py  approval binding, denial, replay, shell rejection,
                   several pending plans
   test_parallel.py  concurrent commands, ping during a run, job limit
@@ -34,7 +39,6 @@ tests/
                   swap detection, symlinks, listing, stat, gating
   test_resume.py  commands outlive a dropped connection; results are
                   delivered after reconnecting
-  gateway_mock.py shared mock Gateway for test_files / test_resume
 tools/
   platform-smoke.c  libc-only hello world for a new target
 ```
@@ -108,30 +112,28 @@ such as `libgcc_s.so.1` means a compiler runtime helper slipped in (for
 example a variable 64-bit shift); avoid it rather than adding a dependency.
 
 OpenSSL headers newer than the router's library are fine as long as only
-long-standing 3.x APIs are used (the verified build used 3.6 headers against
-3.5.7 on the router). Re-check after any OpenSSL major update.
+long-standing 3.x APIs are used (3.6 headers have been used against 3.5 on
+the router). Re-check after any OpenSSL major update.
 
-## Testing on a router
+## Testing on a device
 
-Copy only `build/tiny-node-armv7` to the router's `/tmp`, e.g. as
-`/tmp/nyx-tiny-node-armv7` (override with `TINY_TEST_ROUTER_BIN`). From a
-host the router can reach, run:
+The tests can run the binary on a device over SSH instead of natively. Copy
+the binary to `/tmp/tiny-node-test/tiny-node` on the device (or set
+`TINY_TEST_REMOTE_BIN`). From a host the device can reach, run:
 
 ```sh
-export TINY_TEST_PI_DNS=host.lan        # name the router resolves to this host
-export TINY_TEST_PI_BIND=192.0.2.10     # address of this host to listen on
-export TINY_TEST_ROUTER_SSH=root@router.lan
-python3 tests/test_mock.py --router
-python3 tests/test_approval.py --router
-python3 tests/test_parallel.py --router
-python3 tests/test_files.py --router
-python3 tests/test_resume.py --router
+export TINY_TEST_SSH=root@router.lan   # SSH target of the device
+export TINY_TEST_HOST=host.lan         # name the device resolves to this host
+export TINY_TEST_BIND=192.0.2.10       # address of this host to listen on
+for t in mock approval parallel files resume; do
+  python3 tests/test_$t.py --remote
+done
 ```
 
-The tests copy a throwaway certificate to the router, start the binary there
-for a few seconds against the mock Gateway on this host and use only `/tmp`.
-They do not pair with a real Gateway. Remove `/tmp/nyx-tiny-mock-state`
-between runs.
+The tests copy a throwaway certificate to the device, start the binary there
+for a few seconds against the mock Gateway on this host and use only
+`/tmp/tiny-node-test` on the device. They never pair with a real Gateway.
+BusyBox devices need `timeout` and `scp` support in Dropbear (`scp -O`).
 
 For an end-to-end check, pair a temporary instance with a real Gateway (see
 the README), run `echo Hello World` through `exec host=node`, then stop the

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libjson-c-dev \
+            openssl python3 python3-cryptography pipx
+          pipx install clang-format==21.1.8
+      - name: Build
+        run: make WERROR=-Werror
+      - name: Check formatting
+        run: make format-check
+      - name: Test
+        run: make test

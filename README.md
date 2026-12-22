@@ -5,7 +5,7 @@ Linux devices such as OpenWrt routers. It connects to an OpenClaw Gateway and
 lets the Gateway run non-interactive processes on the device
 (`system.run.prepare` / `system.run`) and move files to and from it
 (`file.fetch`, `file.write`, `dir.list`, `file.stat`), like a full node, in a
-**~53 KB** executable.
+roughly **55 KB** executable.
 
 - Certificate-verified WSS, Ed25519 device identity, OpenClaw protocol v4
 - Gateway pairing with a one-time bootstrap token, persisted device token
@@ -27,9 +27,11 @@ lets the Gateway run non-interactive processes on the device
 ## Requirements
 
 On the device: Linux with `libssl.so.3`, `libcrypto.so.3` (OpenSSL 3),
-`libjson-c.so.5` and a CA bundle. The router build targets ARMv7 Cortex-A9
-hard-float musl (OpenWrt `mvebu/cortexa9`) and links only those libraries plus
-libc. It has been verified on OpenWrt 25.12.5 with OpenSSL 3.5.7.
+`libjson-c.so.5` and a CA bundle. The node is plain C11 and builds natively on
+any such Linux system (`make`). `scripts/build-armv7.sh` cross-builds for
+ARMv7 Cortex-A9 hard-float musl (OpenWrt `mvebu/cortexa9`) and links only
+those libraries plus libc; it has been run on OpenWrt 25.12 with OpenSSL 3.5.
+Other OpenWrt targets need the matching SDK and compiler flags.
 
 ## Usage
 
@@ -224,6 +226,9 @@ the Control UI.
 - `--allow-files` lets the Gateway read and write any file the node's user
   can access; the Gateway's path policy is the only path restriction.
   `--require-approval` does not apply to file commands.
+- With `--require-approval` the node trusts the Gateway's approval fields: it
+  cannot tell whether a human or a Gateway-side policy produced an
+  `allow-once`. Keep the Gateway's own approval policy as strict as you need.
 - The state directory and token files are checked for owner and mode on every
   start; the node refuses to use them if they are too open.
 - Never put tokens or the device key into Git, command lines, logs or chat.
@@ -248,30 +253,16 @@ make test       # CLI, mock Gateway, approval, parallel, file and reconnect test
 make armv7      # router build: build/tiny-node-armv7
 ```
 
-The router build needs the OpenWrt SDK and a few inputs; see
-[docs/development.md](docs/development.md) for the toolchain, the source
-layout and how to test on a real router.
+The tests run the node against a local mock Gateway; the same tests can drive
+the binary on a real device over SSH. The router build needs the OpenWrt SDK
+and a few inputs. See [docs/development.md](docs/development.md) for the
+toolchain, the source layout and device tests.
 
-## Verification status
+## Tested
 
-On 2026-12-22 the 53,620-byte router build passed the native (also under
-ASan/UBSan) and router mock tests, including file transfer and commands that
-outlive a reconnect. An earlier 36,400-byte build, paired with a real Gateway,
-executed
-`echo Hello World` on the router via `exec host=node`, reported host stats
-that appeared as `hostStats` in `openclaw nodes describe`, and ran a short
-command from one session while a 12-second command from another session
-was still running.
-
-In `--require-approval` mode, `exec host=node` with
-`/bin/busybox echo …` raised an approval request in the Control UI; after it
-was approved there, the Gateway sent `approved=true`,
-`approvalDecision=allow-once` with the prepared plan, and the node verified
-the binding and ran the command. Denying the request in the Control UI
-stopped it on the Gateway (`user-denied`); the node never received it.
-Node-side denial of changed or missing approvals and expiry are covered by
-the mock tests.
-
-The node trusts the Gateway's approval fields: it cannot tell whether a
-human or a Gateway-side policy produced an `allow-once`. Keep the Gateway's
-own approval policy as strict as the node requires.
+- Native and on-device test suites (mock Gateway), also under ASan/UBSan.
+- Against a real OpenClaw Gateway (2026.12) on an OpenWrt 25.12 ARMv7
+  router: pairing, `exec host=node`, approved and denied requests in
+  `--require-approval` mode, host stats in the Control UI, parallel commands
+  from two sessions, `file_fetch` / `file_write` / `dir_list` including a
+  node-to-node copy, and running as a procd service.

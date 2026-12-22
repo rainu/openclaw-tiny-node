@@ -7,7 +7,7 @@ import json
 import os
 import random
 
-from gateway_mock import Gateway, Node, remote_shell, label
+from gateway_mock import Gateway, device_shell, label
 
 FILE_COMMANDS = ['file.fetch', 'file.write', 'dir.list', 'file.stat']
 
@@ -25,11 +25,11 @@ def preflight_then(node, command, params):
 
 
 def run():
-    base = '/tmp/nyx-tiny-files-test-%d' % random.randrange(10**9)
-    remote_shell(f'rm -rf {base}; mkdir -p {base}/real; ln -s {base}/real {base}/link')
+    base = '/tmp/tiny-node-test/files-%d' % random.randrange(10**9)
+    device_shell(f'rm -rf {base}; mkdir -p {base}/real; ln -s {base}/real {base}/link')
     try:
         with Gateway(['--allow-files']) as gw:
-            node = Node(*gw.accept())
+            node = gw.accept()
             assert node.connect['caps'] == ['file'], node.connect['caps']
             assert node.connect['commands'] == FILE_COMMANDS, node.connect['commands']
 
@@ -70,14 +70,14 @@ def run():
             pre = node.payload('file.write', {'path': target, 'overwrite': True,
                                               'contentBase64': b64(b'late'), 'preflightOnly': True})
             # Keep the old inode alive so the replacement cannot reuse it.
-            remote_shell(f'ln {target} {target}.keep; printf other > {target}.new; '
+            device_shell(f'ln {target} {target}.keep; printf other > {target}.new; '
                          f'mv {target}.new {target}; rm {target}.keep')
             late = node.payload('file.write', {'path': target, 'overwrite': True,
                                                'contentBase64': b64(b'late'),
                                                'expectedCanonicalPath': pre['path'],
                                                'expectedBinding': pre['binding']})
             assert late['code'] == 'CANONICAL_PATH_CHANGED', late
-            assert remote_shell(f'cat {target}') == 'other'
+            assert device_shell(f'cat {target}') == 'other'
 
             # Integrity, base64 and parent checks.
             bad = node.payload('file.write', {'path': f'{base}/real/x', 'contentBase64': b64(b'abc'),
@@ -119,17 +119,17 @@ def run():
             assert stat['type'] == 'file' and stat['size'] == 5, stat
             missing = node.payload('file.stat', {'path': f'{base}/real/missing'})
             assert missing['code'] == 'NOT_FOUND', missing
-            node.conn.close()
+            node.close()
 
         # Without --allow-files the file commands are not offered.
         with Gateway(['--allow-exec']) as gw:
-            node = Node(*gw.accept())
+            node = gw.accept()
             assert node.connect['commands'] == ['system.run.prepare', 'system.run'], node.connect
             refused = node.call('file.fetch', {'path': '/etc/hostname'})
             assert not refused['ok'] and 'unsupported' in refused['error']['message'], refused
-            node.conn.close()
+            node.close()
     finally:
-        remote_shell(f'rm -rf {base}')
+        device_shell(f'rm -rf {base}')
     print(label() + ' file transfer preflight, bound write/fetch, listing and gating: PASS')
 
 
