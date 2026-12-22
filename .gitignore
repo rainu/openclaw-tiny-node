@@ -1,8 +1,4 @@
-/hello-armv7
-/target/
+/build/
+__pycache__/
 *.key
 *.pem
-/build/
-/tiny-node-native
-/tiny-node-armv7
-__pycache__/

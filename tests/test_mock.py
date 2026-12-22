@@ -16,7 +16,9 @@ import sys
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parent.parent
+BIN = os.environ.get("TINY_NODE_BIN", str(ROOT / "build" / "tiny-node-native"))
+ROUTER_BIN = os.environ.get("TINY_TEST_ROUTER_BIN", "/tmp/nyx-tiny-node-armv7")
 
 def send_frame(conn, obj):
     raw = json.dumps(obj, separators=(',', ':')).encode()
@@ -96,6 +98,16 @@ def run():
                 result=recv_frame(conn);output=json.loads(result['params']['payloadJSON'])
                 assert output['stdout']=='env-ok' and output['exitCode']==0,output
                 send_frame(conn,{'type':'res','id':result['id'],'ok':True,'payload':{}})
+                # The child must not inherit the Gateway socket, must read EOF on
+                # stdin and must see the default SIGPIPE disposition.
+                probe='cat; for f in /proc/$$/fd/*; do readlink "$f"; done; grep SigIgn /proc/self/status'
+                send_frame(conn,{'type':'event','event':'node.invoke.request','payload':{'id':'isolation','nodeId':d['id'],'command':'system.run','paramsJSON':json.dumps({'command':['/bin/sh','-c',probe],'timeoutMs':5000})}})
+                result=recv_frame(conn);output=json.loads(result['params']['payloadJSON'])
+                assert output['exitCode']==0 and not output['timedOut'],output
+                assert 'socket:' not in output['stdout'],output['stdout']
+                ignored=int(output['stdout'].split('SigIgn:')[1].split()[0],16)
+                assert not ignored & (1<<12),'SIGPIPE must not be ignored in the child'
+                send_frame(conn,{'type':'res','id':result['id'],'ok':True,'payload':{}})
                 rejected={'type':'event','event':'node.invoke.request','payload':{'id':'bad','nodeId':d['id'],'command':'system.run','paramsJSON':json.dumps({'command':['/bin/true'],'env':{'LD_PRELOAD':'/tmp/evil.so'}})}}
                 send_frame(conn,rejected)
                 result=recv_frame(conn);assert not result['params']['ok'] and result['params']['error']['code']=='INVALID_REQUEST',result
@@ -123,13 +135,13 @@ def run():
             except BaseException as e: errors.append(e)
         thread=threading.Thread(target=server);thread.start()
         if remote:
-            command=f'mkdir -m 700 -p /tmp/nyx-tiny-mock-state; timeout 8 env SSL_CERT_FILE=/tmp/nyx-tiny-mock.crt /tmp/nyx-tiny-node-armv7 --url wss://{name}:{port}/ --state-dir /tmp/nyx-tiny-mock-state --allow-exec'
+            command=f'mkdir -m 700 -p /tmp/nyx-tiny-mock-state; timeout 8 env SSL_CERT_FILE=/tmp/nyx-tiny-mock.crt {ROUTER_BIN} --url wss://{name}:{port}/ --state-dir /tmp/nyx-tiny-mock-state --allow-exec'
             p=subprocess.run(['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
                               router,command],capture_output=True,text=True,timeout=15)
         else:
             env=dict(os.environ,SSL_CERT_FILE=str(td/'server.crt'))
             try:
-                p=subprocess.run([str(ROOT/'tiny-node-native'),'--url',f'wss://{name}:{port}/','--state-dir',str(state),'--allow-exec'],env=env,capture_output=True,text=True,timeout=5)
+                p=subprocess.run([BIN,'--url',f'wss://{name}:{port}/','--state-dir',str(state),'--allow-exec'],env=env,capture_output=True,text=True,timeout=5)
             except subprocess.TimeoutExpired as e:
                 p=e
         thread.join(timeout=3)

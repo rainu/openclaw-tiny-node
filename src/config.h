@@ -1,0 +1,41 @@
+/* Build-time constants shared by all modules. */
+#ifndef TINY_NODE_CONFIG_H
+#define TINY_NODE_CONFIG_H
+
+#define TINY_NODE_NAME "tiny-node"
+#ifndef TINY_NODE_VERSION
+#define TINY_NODE_VERSION "0.2.0"
+#endif
+
+/* OpenClaw Gateway protocol revision and client identity of this node. */
+#define PROTOCOL_VERSION 4
+#define CLIENT_ID "node-host"
+#define CLIENT_PLATFORM "linux"
+
+/* Limits for untrusted input and process output. */
+#define MAX_FRAME_BYTES 1048576
+#define MAX_OUTPUT_BYTES 200000
+#define MAX_ARGV 128
+#define MAX_TOKEN_BYTES 512
+#define MAX_ENV_NAME_BYTES 128
+#define MAX_ENV_VALUE_BYTES 8192
+#define MAX_SHELL_TEXT_BYTES 8192
+
+/* system.run timeouts in milliseconds. */
+#define DEFAULT_TIMEOUT_MS 1800000
+#define MAX_TIMEOUT_MS 3600000
+/* Grace period for descendants that keep output pipes open after a kill. */
+#define KILL_GRACE_MS 2000
+
+/* Lifetime of a prepared plan in --require-approval mode. */
+#define APPROVAL_TTL_SECONDS 1800
+
+/* Reconnect backoff: 2^n seconds, n capped at this value (max 32 s). */
+#define MAX_BACKOFF_SHIFT 5
+
+/* Process exit codes (also documented in --help). */
+#define EXIT_RUNTIME 1
+#define EXIT_REJECTED 2
+#define EXIT_USAGE 64
+
+#endif

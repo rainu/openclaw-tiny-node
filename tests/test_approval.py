@@ -15,7 +15,9 @@ import sys
 
 from test_mock import send_frame, recv_frame
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parent.parent
+BIN = os.environ.get("TINY_NODE_BIN", str(ROOT / "build" / "tiny-node-native"))
+ROUTER_BIN = os.environ.get("TINY_TEST_ROUTER_BIN", "/tmp/nyx-tiny-node-armv7")
 
 def run():
     remote = '--router' in sys.argv
@@ -104,7 +106,7 @@ def run():
         if remote:
             command=(f'mkdir -m 700 -p /tmp/nyx-tiny-mock-state; '
                      f'timeout 8 env SSL_CERT_FILE=/tmp/nyx-tiny-mock.crt '
-                     f'/tmp/nyx-tiny-node-armv7 --url wss://{name}:{port}/ '
+                     f'{ROUTER_BIN} --url wss://{name}:{port}/ '
                      f'--state-dir /tmp/nyx-tiny-mock-state --allow-exec --require-approval')
             process=subprocess.run(['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
                                     router,command],capture_output=True,text=True,timeout=15)
@@ -112,7 +114,7 @@ def run():
         else:
             env = dict(os.environ, SSL_CERT_FILE=str(root/'cert'))
             try:
-                subprocess.run([str(ROOT/'tiny-node-native'),'--url',f'wss://{name}:{port}/',
+                subprocess.run([BIN,'--url',f'wss://{name}:{port}/',
                                 '--state-dir',str(state),'--allow-exec','--require-approval'],
                                env=env, capture_output=True, timeout=5)
             except subprocess.TimeoutExpired:
