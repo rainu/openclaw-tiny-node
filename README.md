@@ -4,8 +4,7 @@ A minimal [OpenClaw](https://github.com/openclaw/openclaw) node for small
 Linux devices such as OpenWrt routers. It connects to an OpenClaw Gateway and
 lets the Gateway run non-interactive processes on the device
 (`system.run.prepare` / `system.run`) and move files to and from it
-(`file.fetch`, `file.write`, `dir.list`, `file.stat`), like a full node, in a
-roughly **55 KB** executable.
+(`file.fetch`, `file.write`, `dir.list`, `file.stat`), like a full node.
 
 - Certificate-verified WSS, Ed25519 device identity, OpenClaw protocol v4
 - Gateway pairing with a one-time bootstrap token, persisted device token
