@@ -60,4 +60,11 @@ $CLANG $target -B "$gccdir" $cpu -Oz $includes \
 
 file build/tiny-node-armv7
 readelf -d build/tiny-node-armv7 | grep NEEDED
+# Only the router's own libraries may be needed; a libgcc_s entry means a
+# compiler runtime helper slipped in (see docs/development.md).
+if readelf -d build/tiny-node-armv7 | grep NEEDED |
+  grep -vqE "\[(libssl\.so\.3|libcrypto\.so\.3|libjson-c\.so\.5|libc\.so)\]"; then
+  echo "unexpected shared library dependency" >&2
+  exit 1
+fi
 wc -c build/tiny-node-armv7

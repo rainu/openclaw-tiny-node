@@ -182,6 +182,17 @@ static json_object *check_expected(json_object *params, const char *canonical,
   return NULL;
 }
 
+/*
+ * Modification time in milliseconds. time_t is 64-bit on musl armhf; split it
+ * so 32-bit ARM needs no int64-to-double runtime helper from libgcc.
+ */
+static double mtime_ms(const struct timespec *ts) {
+  int64_t sec = ts->tv_sec;
+  double seconds =
+      (double)(int32_t)(sec >> 32) * 4294967296.0 + (double)(uint32_t)sec;
+  return seconds * 1000 + (double)ts->tv_nsec / 1e6;
+}
+
 /* ---- content helpers -------------------------------------------------- */
 
 static void sha256_hex(const unsigned char *data, size_t len, char out[65]) {
@@ -434,10 +445,8 @@ static json_object *file_stat(json_object *params) {
   json_object *r = ok_result(canonical);
   json_add_string(r, "type", S_ISDIR(st.st_mode) ? "directory" : "file");
   json_object_object_add(r, "size", json_object_new_int64(st.st_size));
-  json_object_object_add(
-      r, "mtimeMs",
-      json_object_new_double((double)st.st_mtim.tv_sec * 1000 +
-                             (double)st.st_mtim.tv_nsec / 1e6));
+  json_object_object_add(r, "mtimeMs",
+                         json_object_new_double(mtime_ms(&st.st_mtim)));
   json_object_object_add(r, "binding", existing_binding(&st));
   if (flag(params, "preflightOnly"))
     json_add_bool(r, "preflightOnly", 1);
@@ -534,10 +543,8 @@ static json_object *dir_list(json_object *params) {
                     is_dir ? "inode/directory" : mime_from_name(names[i]));
     json_add_bool(entry, "isDir", is_dir);
     json_add_bool(entry, "isFile", S_ISREG(es.st_mode));
-    json_object_object_add(
-        entry, "mtime",
-        json_object_new_double((double)es.st_mtim.tv_sec * 1000 +
-                               (double)es.st_mtim.tv_nsec / 1e6));
+    json_object_object_add(entry, "mtime",
+                           json_object_new_double(mtime_ms(&es.st_mtim)));
     json_object_array_add(entries, entry);
   }
   closedir(dir);

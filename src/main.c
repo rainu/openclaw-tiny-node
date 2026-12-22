@@ -251,6 +251,7 @@ int main(int argc, char **argv) {
     }
     if (failures < MAX_BACKOFF_SHIFT)
       failures++;
-    idle(1000LL << failures);
+    /* 32-bit shift on purpose: no 64-bit shift helper on ARM (max 32 s). */
+    idle((int64_t)(1000u << failures));
   }
 }
