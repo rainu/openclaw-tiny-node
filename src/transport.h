@@ -20,13 +20,19 @@ int gateway_url_parse(const char *url, struct gateway_url *out);
 int transport_connect(const struct gateway_url *url);
 void transport_close(void);
 
+/* Socket to poll for readability; -1 when not connected. */
+int transport_fd(void);
+/* 1 if TLS has already buffered data that poll() cannot see. */
+int transport_pending(void);
+
 /* Send one masked text frame. 0 on success. */
 int transport_send_text(const char *text, size_t len);
 
 /*
- * Next text message as a malloc'ed NUL-terminated string. Answers pings.
- * NULL when the connection is closed, broken, or violates the protocol.
+ * Read exactly one frame. 1 with *text set to a malloc'ed NUL-terminated
+ * message, 0 for an answered ping or a pong (*text NULL), -1 when the
+ * connection is closed, broken, or violates the protocol.
  */
-char *transport_recv_text(void);
+int transport_recv(char **text);
 
 #endif

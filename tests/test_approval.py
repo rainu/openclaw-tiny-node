@@ -72,7 +72,8 @@ def run():
                             'sessionKey':'test-session'}
                 prepared = invoke('system.run.prepare', original)
                 assert prepared['ok'], prepared
-                assert not invoke('system.run.prepare', original)['ok'], 'concurrent approval must fail closed'
+                second = invoke('system.run.prepare', dict(original, sessionKey='other-session'))
+                assert second['ok'], 'a second pending approval must be possible'
                 prepared_payload = json.loads(prepared['payloadJSON'])
                 plan = prepared_payload['plan']
                 assert prepared_payload['execPolicy'] == {'security':'full','ask':'always'}
@@ -97,6 +98,12 @@ def run():
                 output = json.loads(done['payloadJSON'])
                 assert output['stdout'] == 'approval-ok\n' and output['exitCode'] == 0, output
                 assert not invoke('system.run', run)['ok'], 'approval replay must fail'
+                # The other session's plan is still pending and independently usable.
+                other = json.loads(second['payloadJSON'])['plan']
+                other_run = dict(run, command=other['argv'], cwd=other['cwd'],
+                                 sessionKey='other-session', systemRunPlan=other)
+                assert invoke('system.run', other_run)['ok'], 'second plan must stay valid'
+                assert not invoke('system.run', other_run)['ok'], 'second plan is single-use'
                 unsafe = dict(original, command=['/bin/sh','-lc',simple+'; /bin/busybox echo bad'])
                 assert not invoke('system.run.prepare', unsafe)['ok'], 'shell operators must be rejected'
                 conn.close()
@@ -122,6 +129,6 @@ def run():
         thread.join(timeout=3)
         if errors: raise errors[0]
         assert not thread.is_alive(), 'mock server did not finish'
-        print(('router' if remote else 'native')+' approval binding, denial, execution and replay: PASS')
+        print(('router' if remote else 'native')+' approval binding, denial, execution, replay and multiple plans: PASS')
 
 if __name__ == '__main__': run()

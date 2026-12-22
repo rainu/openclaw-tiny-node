@@ -25,7 +25,29 @@ def send_frame(conn, obj):
     conn.sendall(bytes([0x81, len(raw) if len(raw) < 126 else 126]) +
                  (b'' if len(raw) < 126 else struct.pack('!H', len(raw))) + raw)
 
+# node.event requests (host stats) received by the mock, in order.
+EVENTS = []
+
 def recv_frame(conn):
+    """Next request from the node, recording node.event frames on the side."""
+    while True:
+        frame = recv_raw_frame(conn)
+        if frame.get('method') != 'node.event':
+            return frame
+        EVENTS.append(frame['params'])
+
+def check_host_stats(events):
+    stats = [e['payload'] for e in events if e.get('event') == 'node.host.stats']
+    assert stats, 'node did not report host stats'
+    s = stats[0]
+    assert isinstance(s['cpuCount'], int) and 1 <= s['cpuCount'] <= 4096, s
+    if 'loadAverage' in s:
+        assert len(s['loadAverage']) == 3 and all(0 <= x <= 100000 for x in s['loadAverage']), s
+    assert 0 <= s['memoryFreeBytes'] <= s['memoryTotalBytes'], s
+    assert 0 <= s['diskAvailableBytes'] <= s['diskTotalBytes'], s
+    assert 'updatedAtMs' not in s, 'nodes must not send a timestamp'
+
+def recv_raw_frame(conn):
     a, b = conn.recv(2)
     size = b & 127
     if size == 126:
@@ -131,7 +153,8 @@ def run():
                     Ed25519PublicKey.from_public_bytes(raw).verify(base64.urlsafe_b64decode(d2['signature']+'=='),signed.encode())
                     send_frame(again,{'type':'res','id':reconnected['id'],'ok':True,'payload':{'type':'hello-ok','auth':{'role':'node','scopes':[],'deviceToken':'mock-token'}}})
                     again.close()
-                print(('router' if remote else 'native')+' mock WSS signature, stdout/stderr/exit'+' and reconnect'+': PASS')
+                check_host_stats(EVENTS)
+                print(('router' if remote else 'native')+' mock WSS signature, stdout/stderr/exit'+' reconnect and host stats'+': PASS')
             except BaseException as e: errors.append(e)
         thread=threading.Thread(target=server);thread.start()
         if remote:

@@ -27,15 +27,22 @@ static const char *const busybox_applets[] = {"echo", "printf", "true", "false",
 
 static const char *const shell_wrappers[] = {"sh", "ash", "bash", "dash", NULL};
 
-static struct {
-  json_object *plan; /* NULL when nothing is pending */
+/* One prepared plan awaiting its approved system.run. */
+struct pending {
+  json_object *plan; /* NULL for a free slot */
   json_object *env;
   char exe[PATH_MAX];
   unsigned char exe_hash[SHA256_DIGEST_LENGTH];
   dev_t cwd_dev;
   ino_t cwd_ino;
   time_t deadline;
-} pending;
+};
+
+/*
+ * A Gateway denial never reaches the node, so slots are freed by use,
+ * expiry, disconnect, or eviction of the oldest entry when all are taken.
+ */
+static struct pending pending[MAX_PENDING_APPROVALS];
 
 static int in_list(const char *name, const char *const *list) {
   for (; *list; list++)
@@ -49,12 +56,38 @@ static const char *base_name(const char *path) {
   return slash ? slash + 1 : path;
 }
 
+static void free_slot(struct pending *p) {
+  if (p->plan)
+    json_object_put(p->plan);
+  if (p->env)
+    json_object_put(p->env);
+  memset(p, 0, sizeof(*p));
+}
+
 void approval_clear(void) {
-  if (pending.plan)
-    json_object_put(pending.plan);
-  if (pending.env)
-    json_object_put(pending.env);
-  memset(&pending, 0, sizeof(pending));
+  for (int i = 0; i < MAX_PENDING_APPROVALS; i++)
+    free_slot(&pending[i]);
+}
+
+/* Free expired slots and any slot holding an identical plan; return a free
+ * slot, evicting the entry closest to expiry when none is left. */
+static struct pending *take_slot(json_object *plan) {
+  time_t now = time(NULL);
+  struct pending *slot = NULL, *oldest = &pending[0];
+  for (int i = 0; i < MAX_PENDING_APPROVALS; i++) {
+    struct pending *p = &pending[i];
+    if (p->plan && (now > p->deadline || json_object_equal(p->plan, plan)))
+      free_slot(p);
+    if (!p->plan && !slot)
+      slot = p;
+    if (p->deadline < oldest->deadline)
+      oldest = p;
+  }
+  if (!slot) {
+    free_slot(oldest);
+    slot = oldest;
+  }
+  return slot;
 }
 
 json_object *approval_policy_snapshot(void) {
@@ -218,21 +251,18 @@ static const char *prepare_checked(json_object *params, json_object *argv,
   json_add_copy_or_null(plan, "sessionKey", json_field(params, "sessionKey"));
   json_object_object_add(plan, "policySnapshot", approval_policy_snapshot());
 
-  pending.plan = json_object_get(plan);
-  pending.env = env ? json_object_get(env) : NULL;
-  snprintf(pending.exe, sizeof(pending.exe), "%s", exe);
-  memcpy(pending.exe_hash, digest, sizeof(digest));
-  pending.cwd_dev = st.st_dev;
-  pending.cwd_ino = st.st_ino;
-  pending.deadline = time(NULL) + APPROVAL_TTL_SECONDS;
+  struct pending *slot = take_slot(plan);
+  slot->plan = json_object_get(plan);
+  slot->env = env ? json_object_get(env) : NULL;
+  snprintf(slot->exe, sizeof(slot->exe), "%s", exe);
+  memcpy(slot->exe_hash, digest, sizeof(digest));
+  slot->cwd_dev = st.st_dev;
+  slot->cwd_ino = st.st_ino;
+  slot->deadline = time(NULL) + APPROVAL_TTL_SECONDS;
   return NULL;
 }
 
 const char *approval_prepare(json_object *params, json_object *plan) {
-  if (pending.plan && time(NULL) <= pending.deadline)
-    return "another approval is already pending";
-  approval_clear();
-
   json_object *argv = json_field(params, "command");
   if (!exec_valid_argv(argv))
     return "direct command required";
@@ -266,36 +296,42 @@ static int explicitly_granted(json_object *params) {
                        !strcmp(decision, "allow-always")));
 }
 
-static int request_matches_plan(json_object *params) {
-  json_object *plan = pending.plan;
-  json_object *given = json_field(params, "systemRunPlan");
+static int request_matches_plan(json_object *params, const struct pending *p) {
+  json_object *plan = p->plan;
   json_object *command = json_field(params, "command");
-  return given && command && json_object_equal(given, plan) &&
-         json_object_equal(command, json_field(plan, "argv")) &&
+  return command && json_object_equal(command, json_field(plan, "argv")) &&
          same_optional(json_field(params, "cwd"), json_field(plan, "cwd")) &&
          same_optional(json_field(params, "agentId"),
                        json_field(plan, "agentId")) &&
          same_optional(json_field(params, "sessionKey"),
                        json_field(plan, "sessionKey")) &&
-         same_optional(json_field(params, "env"), pending.env);
+         same_optional(json_field(params, "env"), p->env);
 }
 
-static int pinned_state_unchanged(void) {
-  const char *cwd = json_string(pending.plan, "cwd");
+static int pinned_state_unchanged(const struct pending *p) {
+  const char *cwd = json_string(p->plan, "cwd");
   char resolved[PATH_MAX];
   struct stat st;
   if (!cwd || !realpath(cwd, resolved) || strcmp(cwd, resolved) ||
-      stat(cwd, &st) || st.st_dev != pending.cwd_dev ||
-      st.st_ino != pending.cwd_ino)
+      stat(cwd, &st) || st.st_dev != p->cwd_dev || st.st_ino != p->cwd_ino)
     return 0;
   unsigned char digest[SHA256_DIGEST_LENGTH];
-  return !pin_executable(pending.exe, resolved, digest) &&
-         !strcmp(resolved, pending.exe) &&
-         !memcmp(digest, pending.exe_hash, sizeof(digest));
+  return !pin_executable(p->exe, resolved, digest) &&
+         !strcmp(resolved, p->exe) &&
+         !memcmp(digest, p->exe_hash, sizeof(digest));
 }
 
 int approval_verify(json_object *params) {
-  return pending.plan && time(NULL) <= pending.deadline &&
-         explicitly_granted(params) && request_matches_plan(params) &&
-         pinned_state_unchanged();
+  json_object *given = json_field(params, "systemRunPlan");
+  struct pending *match = NULL;
+  for (int i = 0; i < MAX_PENDING_APPROVALS && given && !match; i++)
+    if (pending[i].plan && json_object_equal(pending[i].plan, given))
+      match = &pending[i];
+  if (!match)
+    return 0;
+  /* A plan is single-use: any run attempt consumes it. */
+  int ok = time(NULL) <= match->deadline && explicitly_granted(params) &&
+           request_matches_plan(params, match) && pinned_state_unchanged(match);
+  free_slot(match);
+  return ok;
 }

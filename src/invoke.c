@@ -71,10 +71,13 @@ static int carries_grant(json_object *params) {
          json_string(params, "approvalDecision");
 }
 
-static json_object *handle_run(json_object *params, int approval_mode,
-                               struct invoke_error *err) {
+/* Validate and start system.run. 1 when started; the result is sent later
+ * by invoke_complete(). 0 with err set otherwise. */
+static int handle_run(json_object *params, int approval_mode, const char *id,
+                      const char *node_id, struct invoke_error *err) {
   json_object *pty = json_field(params, "pty");
-  json_object *payload = NULL;
+  const char *message;
+  /* Checked first: verification consumes the matching approved plan. */
   if (approval_mode && !approval_verify(params))
     fail(err, "INVALID_REQUEST",
          "SYSTEM_RUN_DENIED: approval missing, changed, or expired");
@@ -87,12 +90,34 @@ static json_object *handle_run(json_object *params, int approval_mode,
     fail(err, "INVALID_REQUEST", "PTY unsupported");
   else if (!exec_valid_env(json_field(params, "env")))
     fail(err, "INVALID_REQUEST", "environment override rejected");
-  else if (!(payload = exec_run(params)))
-    fail(err, "UNAVAILABLE", "cannot start process");
-  /* A plan is single-use, whether or not the run succeeded. */
-  if (approval_mode)
-    approval_clear();
-  return payload;
+  else if ((message = exec_start(params, id, node_id)))
+    fail(err, "UNAVAILABLE", message);
+  else
+    return 1;
+  return 0;
+}
+
+static void send_result(const char *id, const char *node_id,
+                        json_object *payload, const struct invoke_error *err) {
+  json_object *result = json_object_new_object();
+  json_add_string(result, "id", id);
+  json_add_string(result, "nodeId", node_id);
+  json_add_bool(result, "ok", payload != NULL);
+  if (payload) {
+    json_add_string(
+        result, "payloadJSON",
+        json_object_to_json_string_ext(payload, JSON_C_TO_STRING_PLAIN));
+  } else {
+    json_object *error = json_object_new_object();
+    json_add_string(error, "code", err->code);
+    json_add_string(error, "message", err->message);
+    json_object_object_add(result, "error", error);
+  }
+  protocol_send_request("node.invoke.result", result);
+}
+
+void invoke_complete(const char *id, const char *node_id, json_object *result) {
+  send_result(id, node_id, result, NULL);
 }
 
 void invoke_handle(json_object *request, int approval_mode) {
@@ -110,27 +135,15 @@ void invoke_handle(json_object *request, int approval_mode) {
   }
 
   struct invoke_error err = {"INVALID_REQUEST", "command unsupported"};
-  json_object *payload = NULL;
-  if (!strcmp(command, "system.run.prepare"))
-    payload = handle_prepare(params, approval_mode, &err);
-  else if (!strcmp(command, "system.run"))
-    payload = handle_run(params, approval_mode, &err);
-
-  json_object *result = json_object_new_object();
-  json_add_string(result, "id", id);
-  json_add_string(result, "nodeId", node_id);
-  json_add_bool(result, "ok", payload != NULL);
-  if (payload) {
-    json_add_string(
-        result, "payloadJSON",
-        json_object_to_json_string_ext(payload, JSON_C_TO_STRING_PLAIN));
+  if (!strcmp(command, "system.run.prepare")) {
+    json_object *payload = handle_prepare(params, approval_mode, &err);
+    send_result(id, node_id, payload, &err);
     json_object_put(payload);
+  } else if (!strcmp(command, "system.run")) {
+    if (!handle_run(params, approval_mode, id, node_id, &err))
+      send_result(id, node_id, NULL, &err);
   } else {
-    json_object *error = json_object_new_object();
-    json_add_string(error, "code", err.code);
-    json_add_string(error, "message", err.message);
-    json_object_object_add(result, "error", error);
+    send_result(id, node_id, NULL, &err);
   }
-  protocol_send_request("node.invoke.result", result);
   json_object_put(params);
 }

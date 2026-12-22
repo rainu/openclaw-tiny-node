@@ -27,8 +27,15 @@
 /* Grace period for descendants that keep output pipes open after a kill. */
 #define KILL_GRACE_MS 2000
 
-/* Lifetime of a prepared plan in --require-approval mode. */
+/* Commands that may run at the same time; more are rejected. */
+#define MAX_JOBS 8
+
+/* Lifetime and number of prepared plans in --require-approval mode. */
 #define APPROVAL_TTL_SECONDS 1800
+#define MAX_PENDING_APPROVALS 8
+
+/* node.host.stats cadence, as used by OpenClaw's own node hosts. */
+#define HOST_STATS_INTERVAL_MS 60000
 
 /* Reconnect backoff: 2^n seconds, n capped at this value (max 32 s). */
 #define MAX_BACKOFF_SHIFT 5

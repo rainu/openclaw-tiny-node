@@ -246,47 +246,52 @@ static int ws_send(int opcode, const void *data, size_t len) {
   return 0;
 }
 
+int transport_fd(void) { return tls ? sock : -1; }
+
+int transport_pending(void) { return tls && SSL_pending(tls) > 0; }
+
 int transport_send_text(const char *text, size_t len) {
   return tls ? ws_send(WS_TEXT, text, len) : -1;
 }
 
-char *transport_recv_text(void) {
-  while (tls) {
-    unsigned char header[2], ext[8];
-    if (read_all(header, 2))
-      return NULL;
-    int fin = header[0] & 0x80, opcode = header[0] & 0x0f;
-    /* Servers must not mask; fragmented messages are not supported. */
-    if (!fin || (header[1] & 0x80))
-      return NULL;
-    uint64_t len = header[1] & 0x7f;
-    if (len == 126) {
-      if (read_all(ext, 2))
-        return NULL;
-      len = ((uint64_t)ext[0] << 8) | ext[1];
-    } else if (len == 127) {
-      if (read_all(ext, 8))
-        return NULL;
-      len = 0;
-      for (int i = 0; i < 8; i++)
-        len = (len << 8) | ext[i];
-    }
-    if (len > MAX_FRAME_BYTES)
-      return NULL;
-
-    char *data = xmalloc((size_t)len + 1);
-    if (read_all(data, (size_t)len)) {
-      free(data);
-      return NULL;
-    }
-    data[len] = 0;
-    if (opcode == WS_TEXT)
-      return data;
-    if (opcode == WS_PING)
-      ws_send(WS_PONG, data, (size_t)len);
-    free(data);
-    if (opcode != WS_PING && opcode != WS_PONG)
-      return NULL; /* close or unsupported frame */
+int transport_recv(char **text) {
+  *text = NULL;
+  if (!tls)
+    return -1;
+  unsigned char header[2], ext[8];
+  if (read_all(header, 2))
+    return -1;
+  int fin = header[0] & 0x80, opcode = header[0] & 0x0f;
+  /* Servers must not mask; fragmented messages are not supported. */
+  if (!fin || (header[1] & 0x80))
+    return -1;
+  uint64_t len = header[1] & 0x7f;
+  if (len == 126) {
+    if (read_all(ext, 2))
+      return -1;
+    len = ((uint64_t)ext[0] << 8) | ext[1];
+  } else if (len == 127) {
+    if (read_all(ext, 8))
+      return -1;
+    len = 0;
+    for (int i = 0; i < 8; i++)
+      len = (len << 8) | ext[i];
   }
-  return NULL;
+  if (len > MAX_FRAME_BYTES)
+    return -1;
+
+  char *data = xmalloc((size_t)len + 1);
+  if (read_all(data, (size_t)len)) {
+    free(data);
+    return -1;
+  }
+  data[len] = 0;
+  if (opcode == WS_TEXT) {
+    *text = data;
+    return 1;
+  }
+  int ok = opcode == WS_PONG ||
+           (opcode == WS_PING && !ws_send(WS_PONG, data, (size_t)len));
+  free(data);
+  return ok ? 0 : -1; /* close or unsupported frame ends the session */
 }
