@@ -266,3 +266,7 @@ toolchain, the source layout and device tests.
   `--require-approval` mode, host stats in the Control UI, parallel commands
   from two sessions, `file_fetch` / `file_write` / `dir_list` including a
   node-to-node copy, and running as a procd service.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
