@@ -15,6 +15,8 @@ src/
   exec.c/.h       argv/env validation, job table of parallel commands,
                   output capture, timeouts
   approval.c/.h   --require-approval: table of pinned prepared plans
+  files.c/.h      file.fetch / file.write / dir.list / file.stat with the
+                  Gateway's preflight path and identity binding
   hoststats.c/.h  node.host.stats snapshot from /proc and statvfs
   util.c/.h       private files, base64url, json-c helpers, allocation
   log.c/.h        stderr diagnostics, die()
@@ -28,6 +30,11 @@ tests/
   test_approval.py  approval binding, denial, replay, shell rejection,
                   several pending plans
   test_parallel.py  concurrent commands, ping during a run, job limit
+  test_files.py   file commands: preflight + bound write/fetch, overwrite,
+                  swap detection, symlinks, listing, stat, gating
+  test_resume.py  commands outlive a dropped connection; results are
+                  delivered after reconnecting
+  gateway_mock.py shared mock Gateway for test_files / test_resume
 tools/
   platform-smoke.c  libc-only hello world for a new target
 ```
@@ -44,7 +51,16 @@ frame per call so a ping never blocks the loop. Pipes are created
 close-on-exec so a command never inherits another command's pipes or the
 Gateway socket. A partially received WebSocket frame is read to its end
 with blocking reads; the Gateway sends whole frames, so this does not stall
-the loop in practice.
+the loop in practice. Connect and handshake are bounded to 10 s, stalled
+mid-frame I/O to 60 s (`config.h`).
+
+Commands are not tied to a connection. A job that finishes while
+disconnected keeps its result until `exec_flush()` sends it after the next
+`hello-ok`; reconnect waits (`idle()` in `main.c`) keep servicing jobs.
+
+On 32-bit ARM, avoid operations that need libgcc runtime helpers (64-bit
+shifts by a variable, `int64_t` to `double`); `build-armv7.sh` fails if the
+binary needs any library besides libssl, libcrypto, libjson-c and libc.
 
 For a sanitizer run, build with
 `cc -fsanitize=address,undefined -std=c11 -I/usr/include/json-c src/*.c
@@ -108,6 +124,8 @@ export TINY_TEST_ROUTER_SSH=root@router.lan
 python3 tests/test_mock.py --router
 python3 tests/test_approval.py --router
 python3 tests/test_parallel.py --router
+python3 tests/test_files.py --router
+python3 tests/test_resume.py --router
 ```
 
 The tests copy a throwaway certificate to the router, start the binary there
