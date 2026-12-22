@@ -17,9 +17,13 @@ from pathlib import Path
 
 
 def undefined_symbols(objects):
-    out = subprocess.check_output(['nm', '-u', *objects], text=True,
-                                  stderr=subprocess.DEVNULL)
-    return set(re.findall(r'^\s*U\s+(\w+)$', out, re.M))
+    """Symbols the objects import from outside the program itself."""
+    undefined = subprocess.check_output(['nm', '-u', *objects], text=True,
+                                        stderr=subprocess.DEVNULL)
+    defined = subprocess.check_output(['nm', '--defined-only', *objects],
+                                      text=True, stderr=subprocess.DEVNULL)
+    own = set(re.findall(r'^\S+\s+[A-Za-z]\s+(\w+)$', defined, re.M))
+    return set(re.findall(r'^\s*U\s+(\w+)$', undefined, re.M)) - own
 
 
 def exported_symbols(library):

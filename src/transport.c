@@ -217,8 +217,14 @@ static int ws_send(int opcode, const void *data, size_t len) {
     header[at++] = (unsigned char)len;
   } else {
     header[at++] = 0x80 | 127;
-    for (int i = 7; i >= 0; i--)
-      header[at++] = (unsigned char)((uint64_t)len >> (8 * i));
+    /* Big-endian 64-bit length; constant shifts avoid a libgcc helper on
+     * 32-bit ARM. */
+    uint64_t value = len;
+    for (int i = 7; i >= 0; i--) {
+      header[at + (size_t)i] = (unsigned char)value;
+      value >>= 8;
+    }
+    at += 8;
   }
   if (RAND_bytes(mask, sizeof(mask)) != 1)
     return -1;
