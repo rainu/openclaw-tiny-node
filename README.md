@@ -20,8 +20,9 @@ lets the Gateway run non-interactive processes on the device
 - Optional `--require-approval` mode with per-command Gateway approval for a
   restricted command subset
 
-**Status:** experimental. Runs in the foreground; there is no packaged
-OpenWrt service yet. See [Limitations](#limitations).
+**Status:** experimental. Runs in the foreground or as a procd service (see
+[Running as an OpenWrt service](#running-as-an-openwrt-service)). See
+[Limitations](#limitations).
 
 ## Requirements
 
@@ -91,6 +92,31 @@ with a backoff of 2, 4, … up to 32 seconds.
 If the device is removed on the Gateway or its token is rotated, the node
 exits with status `2`. Re-enroll with a fresh bootstrap token (step 2–4); the
 device key in the state directory is kept, so the device id stays the same.
+
+## Running as an OpenWrt service
+
+`openwrt/` contains a procd init script and a UCI config template:
+
+```sh
+cp tiny-node /usr/bin/tiny-node && chmod 755 /usr/bin/tiny-node
+cp openwrt/tiny-node.init /etc/init.d/tiny-node && chmod 755 /etc/init.d/tiny-node
+cp openwrt/tiny-node.config /etc/config/tiny-node && chmod 600 /etc/config/tiny-node
+mkdir -m 700 -p /etc/tiny-node
+uci set tiny-node.main.url='wss://your-gateway/'
+uci set tiny-node.main.enabled=1
+uci commit tiny-node
+/etc/init.d/tiny-node enable
+/etc/init.d/tiny-node start
+logread -e tiny-node
+```
+
+For the first pairing set `bootstrap_token_file` to a mode-0600 file in the
+state directory, approve the device and its command surface on the Gateway,
+then remove the option and the file. The state directory lives on flash, so
+the device identity survives reboots. To keep the node across a firmware
+upgrade, add `/usr/bin/tiny-node`, `/etc/init.d/tiny-node` and
+`/etc/tiny-node/` to `/etc/sysupgrade.conf` (`/etc/config` is kept anyway).
+procd restarts the node 30 seconds after a crash or a rejected connection.
 
 ## Running commands
 
@@ -205,7 +231,7 @@ the Control UI.
 
 ## Limitations
 
-- Foreground process only; no OpenWrt package or procd service yet.
+- No OpenWrt package (`.apk`) yet; install the binary and the procd files by hand.
 - No stdin, PTY, streaming output or interactive cancellation.
 - `--require-approval` is a conservative subset of OpenClaw's node-host
   approval engine (no allowlists, auto-review or ask-fallback).
