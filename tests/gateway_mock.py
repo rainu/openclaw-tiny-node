@@ -45,10 +45,8 @@ class Gateway:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.load_cert_chain(str(root/'cert'), str(root/'key'))
-        self.listener = socket.socket()
-        self.listener.bind((self.bind, 0))
-        self.listener.listen(2)
-        port = self.listener.getsockname()[1]
+        self.listener = self._listen(0)
+        port = self.port = self.listener.getsockname()[1]
         url = f'wss://{self.name}:{port}/'
         if REMOTE:
             subprocess.run(['scp', '-O', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
@@ -68,6 +66,19 @@ class Gateway:
                                              *self.node_args], env=env,
                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return self
+
+    def _listen(self, port):
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((self.bind, port))
+        listener.listen(2)
+        return listener
+
+    def refuse_connections(self, seconds):
+        """Stop listening for a while so reconnect attempts are refused."""
+        self.listener.close()
+        time.sleep(seconds)
+        self.listener = self._listen(self.port)
 
     def __exit__(self, *exc):
         self.process.kill()

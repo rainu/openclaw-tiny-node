@@ -40,6 +40,10 @@
 /* node.host.stats cadence, as used by OpenClaw's own node hosts. */
 #define HOST_STATS_INTERVAL_MS 60000
 
+/* Socket limits: connect + handshake, and a Gateway stalled mid-frame. */
+#define CONNECT_TIMEOUT_SECONDS 10
+#define STALL_TIMEOUT_SECONDS 60
+
 /* Reconnect backoff: 2^n seconds, n capped at this value (max 32 s). */
 #define MAX_BACKOFF_SHIFT 5
 

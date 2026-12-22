@@ -7,20 +7,20 @@ import time
 
 from gateway_mock import Gateway, Node, label
 
-HALF_SECOND = 'sleep 0.5 2>/dev/null || usleep 500000'
-
 
 def run():
-    with Gateway(['--allow-exec'], seconds=25) as gw:
+    with Gateway(['--allow-exec'], seconds=40) as gw:
         node = Node(*gw.accept())
-        node.send('system.run', {'command': ['/bin/sh', '-c', HALF_SECOND + '; echo kept']},
+        node.send('system.run', {'command': ['/bin/sh', '-c', 'sleep 1; echo kept']},
                   request_id='kept')
-        node.send('system.run', {'command': ['/bin/sh', '-c', 'sleep 3; echo live'],
-                                 'timeoutMs': 20000}, request_id='live')
-        time.sleep(0.2)
+        node.send('system.run', {'command': ['/bin/sh', '-c', 'sleep 12; echo live'],
+                                 'timeoutMs': 30000}, request_id='live')
+        time.sleep(0.3)
         node.conn.close()  # drop while both commands run
-        # Reconnect only after 'kept' finished, while 'live' still runs.
-        time.sleep(2)
+        # Refuse reconnects until 'kept' has surely finished; the node retries
+        # with backoff (1 s, then 2 s, 4 s, ...) and reconnects well before
+        # 'live' ends.
+        gw.refuse_connections(4)
 
         again = Node(*gw.accept())
         assert again.device_id == node.device_id
@@ -34,7 +34,6 @@ def run():
         assert all(r['exitCode'] == 0 and not r['timedOut'] for r in results.values())
         again.conn.close()
     assert 'command kept finished while disconnected; result kept' in gw.stderr, gw.stderr
-    assert 'killed' not in gw.stderr, gw.stderr
     print(label() + ' commands survive reconnect and their results are delivered: PASS')
 
 

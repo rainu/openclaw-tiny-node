@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <openssl/evp.h>
@@ -70,6 +71,18 @@ int gateway_url_parse(const char *url, struct gateway_url *out) {
   return 0;
 }
 
+/*
+ * Bound blocking socket calls. Connecting and the TLS/WebSocket handshake
+ * block the event loop, so they get a short limit to keep running commands
+ * serviced. Later reads start only when poll() reports data; the limit then
+ * only ends a Gateway that stalls in the middle of a frame or a send.
+ */
+static void set_io_timeout(int fd, int seconds) {
+  struct timeval tv = {.tv_sec = seconds};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
 static int open_socket(const struct gateway_url *url) {
   struct addrinfo hints = {.ai_socktype = SOCK_STREAM}, *list = NULL;
   if (getaddrinfo(url->host, url->port, &hints, &list))
@@ -81,6 +94,7 @@ static int open_socket(const struct gateway_url *url) {
       continue;
     /* Processes started by system.run must not inherit the connection. */
     fcntl(fd, F_SETFD, FD_CLOEXEC);
+    set_io_timeout(fd, CONNECT_TIMEOUT_SECONDS);
     if (connect(fd, it->ai_addr, it->ai_addrlen) == 0)
       break;
     close(fd);
@@ -184,6 +198,7 @@ int transport_connect(const struct gateway_url *url) {
   }
   if (ws_handshake(url))
     goto fail;
+  set_io_timeout(sock, STALL_TIMEOUT_SECONDS);
   return 0;
 
 fail:
