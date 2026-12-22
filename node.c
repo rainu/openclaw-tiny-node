@@ -1,8 +1,9 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <json-c/json.h>
+#include <limits.h>
 #include <netdb.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -32,6 +33,13 @@ static EVP_PKEY *identity;
 static char device_id[65], pubkey[64], token[512];
 static char state_dir[512], host[256], path[512], port[8];
 static unsigned long next_id = 1;
+static int approval_mode;
+static json_object *pending_plan, *pending_env;
+static char pending_exe[PATH_MAX];
+static unsigned char pending_hash[SHA256_DIGEST_LENGTH];
+static dev_t pending_cwd_dev;
+static ino_t pending_cwd_ino;
+static time_t pending_deadline;
 
 static void die(const char *s) {
   fprintf(stderr, "tiny-node: %s\n", s);
@@ -49,8 +57,9 @@ static int read_file(const char *p, char *out, size_t cap) {
   return (int)n;
 }
 static int save_file(const char *p, const char *s) {
-  char tmp[600];
-  snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", p, (long)getpid());
+  char tmp[640];
+  if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", p, (long)getpid()) >= (int)sizeof(tmp))
+    return -1;
   int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
   if (fd < 0)
     return -1;
@@ -373,7 +382,7 @@ static void connect_frame(const char *nonce, int64_t ts,
   const char *auth = token[0] ? token : bootstrap;
   char payload[1200];
   int n = snprintf(payload, sizeof(payload),
-                   "v3|%s|node-host|node|node||%lld|%s|%s|linux|router",
+                   "v3|%s|node-host|node|node||%lld|%s|%s|linux|linux",
                    device_id, (long long)ts, auth ? auth : "", nonce);
   if (n < 0 || n >= (int)sizeof(payload))
     die("auth payload too long");
@@ -393,12 +402,14 @@ static void connect_frame(const char *nonce, int64_t ts,
   addstr(client, "id", "node-host");
   addstr(client, "version", "0.1.0");
   addstr(client, "platform", "linux");
-  addstr(client, "deviceFamily", "router");
+  addstr(client, "deviceFamily", "linux");
   addstr(client, "mode", "node");
   json_object_object_add(p, "client", client);
   addstr(p, "role", "node");
   json_object_object_add(p, "scopes", json_object_new_array());
-  json_object_object_add(p, "caps", json_object_new_array());
+  json_object *caps = json_object_new_array();
+  json_object_array_add(caps, json_object_new_string("system"));
+  json_object_object_add(p, "caps", caps);
   json_object *cmds = json_object_new_array();
   json_object_array_add(cmds, json_object_new_string("system.run.prepare"));
   json_object_array_add(cmds, json_object_new_string("system.run"));
@@ -471,6 +482,236 @@ static int valid_env(json_object *env) {
         !strcmp(key, "RUBYOPT"))
       return 0;
   }
+  return 1;
+}
+static void clear_pending(void) {
+  if (pending_plan)
+    json_object_put(pending_plan);
+  if (pending_env)
+    json_object_put(pending_env);
+  pending_plan = pending_env = NULL;
+  pending_exe[0] = 0;
+  pending_deadline = 0;
+}
+static int hash_file(const char *path, unsigned char digest[SHA256_DIGEST_LENGTH]) {
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return -1;
+  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+  unsigned char buf[4096];
+  int ok = ctx && EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) == 1;
+  size_t n;
+  while (ok && (n = fread(buf, 1, sizeof(buf), f)) > 0)
+    ok = EVP_DigestUpdate(ctx, buf, n) == 1;
+  ok = ok && !ferror(f);
+  unsigned int len = 0;
+  if (ok)
+    ok = EVP_DigestFinal_ex(ctx, digest, &len) == 1 && len == SHA256_DIGEST_LENGTH;
+  EVP_MD_CTX_free(ctx);
+  fclose(f);
+  return ok ? 0 : -1;
+}
+static int direct_executable(const char *input, char out[PATH_MAX],
+                             unsigned char digest[SHA256_DIGEST_LENGTH]) {
+  if (!input || input[0] != '/' || !realpath(input, out))
+    return -1;
+  const char *base = strrchr(out, '/');
+  base = base ? base + 1 : out;
+  const char *blocked[] = {"sh", "ash", "bash", "dash", "zsh", "fish", "env",
+                           "python", "python3", "perl", "ruby",
+                           "node", "lua", "php", "awk", "sed", NULL};
+  for (int i = 0; blocked[i]; i++)
+    if (!strcmp(base, blocked[i]))
+      return -1;
+  struct stat st;
+  if (stat(out, &st) || !S_ISREG(st.st_mode) || access(out, X_OK) ||
+      (st.st_mode & 022))
+    return -1;
+  FILE *f = fopen(out, "rb");
+  if (!f)
+    return -1;
+  int a = fgetc(f), b = fgetc(f);
+  fclose(f);
+  if (a == '#' && b == '!')
+    return -1;
+  return hash_file(out, digest);
+}
+static json_object *approval_snapshot(void) {
+  json_object *s = json_object_new_object();
+  addstr(s, "security", "full");
+  addstr(s, "ask", "always");
+  addstr(s, "askFallback", "deny");
+  addbool(s, "autoAllowSkills", 0);
+  json_object_object_add(s, "allowlistRules", json_object_new_array());
+  return s;
+}
+static int is_simple_word(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         (c >= '0' && c <= '9') || c == '/' || c == '.' ||
+         c == '_' || c == '-';
+}
+static json_object *parse_simple_shell_command(const char *text) {
+  if (!text || strlen(text) > 8192)
+    return NULL;
+  json_object *av = json_object_new_array();
+  const char *p = text;
+  while (*p) {
+    while (*p == ' ' || *p == '\t')
+      p++;
+    if (!*p)
+      break;
+    const char *start = p;
+    while (*p && *p != ' ' && *p != '\t') {
+      if (!is_simple_word((unsigned char)*p)) {
+        json_object_put(av);
+        return NULL;
+      }
+      p++;
+    }
+    if (json_object_array_length(av) >= 128) {
+      json_object_put(av);
+      return NULL;
+    }
+    json_object_array_add(av, json_object_new_string_len(start, (int)(p - start)));
+  }
+  if (!json_object_array_length(av)) {
+    json_object_put(av);
+    return NULL;
+  }
+  return av;
+}
+static int is_shell_wrapper(json_object *av) {
+  if (!av || !json_object_is_type(av, json_type_array) ||
+      json_object_array_length(av) != 3)
+    return 0;
+  json_object *program_json = json_object_array_get_idx(av, 0);
+  json_object *flag_json = json_object_array_get_idx(av, 1);
+  const char *program = program_json && json_object_is_type(program_json, json_type_string)
+                            ? json_object_get_string(program_json) : NULL;
+  const char *flag = flag_json && json_object_is_type(flag_json, json_type_string)
+                         ? json_object_get_string(flag_json) : NULL;
+  if (!program || !flag || (strcmp(flag, "-c") && strcmp(flag, "-lc")))
+    return 0;
+  const char *base = strrchr(program, '/');
+  base = base ? base + 1 : program;
+  return !strcmp(base, "sh") || !strcmp(base, "ash") ||
+         !strcmp(base, "bash") || !strcmp(base, "dash");
+}
+static const char *prepare_approval(json_object *params, json_object *plan) {
+  if (pending_plan && time(NULL) <= pending_deadline)
+    return "another approval is already pending";
+  clear_pending();
+  json_object *av = jget(params, "command"), *env = jget(params, "env");
+  if (!av || !json_object_is_type(av, json_type_array) ||
+      json_object_array_length(av) < 1 || json_object_array_length(av) > 128)
+    return "direct command required";
+  json_object *owned = NULL;
+  if (is_shell_wrapper(av)) {
+    json_object *text = json_object_array_get_idx(av, 2);
+    owned = text && json_object_is_type(text, json_type_string)
+                ? parse_simple_shell_command(json_object_get_string(text)) : NULL;
+    if (!owned)
+      return "approval supports only simple direct shell commands";
+    av = owned;
+  }
+  if (!valid_env(env))
+    { if (owned) json_object_put(owned); return "environment override rejected"; }
+  char exe[PATH_MAX], cwd[PATH_MAX];
+  unsigned char digest[SHA256_DIGEST_LENGTH];
+  json_object *first = json_object_array_get_idx(av, 0);
+  if (!first || !json_object_is_type(first, json_type_string) ||
+      direct_executable(json_object_get_string(first), exe, digest))
+    { if (owned) json_object_put(owned); return "approval requires a stable direct executable"; }
+  const char *exe_base = strrchr(exe, '/');
+  exe_base = exe_base ? exe_base + 1 : exe;
+  if (!strcmp(exe_base, "busybox")) {
+    json_object *applet = json_object_array_length(av) > 1
+                              ? json_object_array_get_idx(av, 1) : NULL;
+    const char *name = applet && json_object_is_type(applet, json_type_string)
+                           ? json_object_get_string(applet) : NULL;
+    if (!name || (strcmp(name, "echo") && strcmp(name, "printf") &&
+                  strcmp(name, "true") && strcmp(name, "false") &&
+                  strcmp(name, "id") && strcmp(name, "uname")))
+      { if (owned) json_object_put(owned); return "BusyBox applet not supported for approval"; }
+  }
+  const char *requested_cwd = jstr(params, "cwd");
+  if (!realpath(requested_cwd ? requested_cwd : ".", cwd))
+    { if (owned) json_object_put(owned); return "approval working directory unavailable"; }
+  struct stat st;
+  if (stat(cwd, &st) || !S_ISDIR(st.st_mode))
+    { if (owned) json_object_put(owned); return "approval working directory invalid"; }
+  json_object *pinned = json_object_new_array();
+  json_object_array_add(pinned, json_object_new_string(exe));
+  for (size_t i = 1; i < json_object_array_length(av); i++) {
+    json_object *v = json_object_array_get_idx(av, i);
+    if (!v || !json_object_is_type(v, json_type_string)) {
+      json_object_put(pinned);
+      if (owned) json_object_put(owned);
+      return "command arguments invalid";
+    }
+    const char *arg = json_object_get_string(v);
+    if (strchr(arg, '\n') || strchr(arg, '\r')) {
+      json_object_put(pinned);
+      if (owned) json_object_put(owned);
+      return "multiline arguments unsupported for approval";
+    }
+    json_object_array_add(pinned, json_object_get(v));
+  }
+  json_object_object_add(plan, "argv", pinned);
+  addstr(plan, "cwd", cwd);
+  char *command = quote_command(pinned);
+  addstr(plan, "commandText", command);
+  free(command);
+  json_object_object_add(plan, "commandPreview", json_object_new_null());
+  json_object *agent = jget(params, "agentId"), *session = jget(params, "sessionKey");
+  json_object_object_add(plan, "agentId", agent ? json_object_get(agent) : json_object_new_null());
+  json_object_object_add(plan, "sessionKey", session ? json_object_get(session) : json_object_new_null());
+  json_object_object_add(plan, "policySnapshot", approval_snapshot());
+  pending_plan = json_object_get(plan);
+  if (env)
+    pending_env = json_object_get(env);
+  snprintf(pending_exe, sizeof(pending_exe), "%s", exe);
+  memcpy(pending_hash, digest, sizeof(digest));
+  pending_cwd_dev = st.st_dev;
+  pending_cwd_ino = st.st_ino;
+  pending_deadline = time(NULL) + 1800;
+  if (owned)
+    json_object_put(owned);
+  return NULL;
+}
+static int same_optional(json_object *a, json_object *b) {
+  if (!a || json_object_is_type(a, json_type_null))
+    return !b || json_object_is_type(b, json_type_null);
+  return b && json_object_equal(a, b);
+}
+static int verify_approval(json_object *params) {
+  if (!pending_plan || time(NULL) > pending_deadline)
+    return 0;
+  const char *decision = jstr(params, "approvalDecision");
+  json_object *approved = jget(params, "approved");
+  if (jget(params, "approvalSource") ||
+      !((approved && json_object_get_boolean(approved)) ||
+        (decision && (!strcmp(decision, "allow-once") || !strcmp(decision, "allow-always")))))
+    return 0;
+  json_object *given = jget(params, "systemRunPlan");
+  json_object *command = jget(params, "command");
+  if (!given || !command || !json_object_equal(given, pending_plan) ||
+      !json_object_equal(command, jget(pending_plan, "argv")) ||
+      !same_optional(jget(params, "cwd"), jget(pending_plan, "cwd")) ||
+      !same_optional(jget(params, "agentId"), jget(pending_plan, "agentId")) ||
+      !same_optional(jget(params, "sessionKey"), jget(pending_plan, "sessionKey")) ||
+      !same_optional(jget(params, "env"), pending_env))
+    return 0;
+  struct stat st;
+  unsigned char digest[SHA256_DIGEST_LENGTH];
+  const char *cwd = jstr(pending_plan, "cwd");
+  char resolved[PATH_MAX];
+  if (!cwd || !realpath(cwd, resolved) || strcmp(cwd, resolved) ||
+      stat(cwd, &st) || st.st_dev != pending_cwd_dev || st.st_ino != pending_cwd_ino ||
+      direct_executable(pending_exe, resolved, digest) ||
+      strcmp(resolved, pending_exe) ||
+      memcmp(digest, pending_hash, sizeof(digest)))
+    return 0;
   return 1;
 }
 static json_object *run_process(json_object *params) {
@@ -618,37 +859,45 @@ static void invoke(json_object *p) {
     else {
       payload = json_object_new_object();
       json_object *plan = json_object_new_object();
-      json_object_object_add(plan, "argv", json_object_get(av));
-      json_object *cwd = jget(params, "cwd");
-      json_object_object_add(
-          plan, "cwd", cwd ? json_object_get(cwd) : json_object_new_null());
-      char *command = quote_command(av);
-      addstr(plan, "commandText", command);
-      free(command);
-      json_object_object_add(plan, "commandPreview", json_object_new_null());
-      json_object *agent = jget(params, "agentId"),
-                  *session = jget(params, "sessionKey");
-      json_object_object_add(plan, "agentId",
-                             agent ? json_object_get(agent)
-                                   : json_object_new_null());
-      json_object_object_add(plan, "sessionKey",
-                             session ? json_object_get(session)
-                                     : json_object_new_null());
-      json_object_object_add(payload, "plan", plan);
-      json_object *pol = json_object_new_object();
-      addstr(pol, "security", "full");
-      addstr(pol, "ask", "off");
-      json_object_object_add(payload, "execPolicy", pol);
-      json_object *cover = json_object_new_object();
-      addbool(cover, "complete", 0);
-      json_object_object_add(cover, "patterns", json_object_new_array());
-      json_object_object_add(payload, "allowAlwaysCoverage", cover);
+      if (approval_mode)
+        err = prepare_approval(params, plan);
+      else {
+        json_object_object_add(plan, "argv", json_object_get(av));
+        json_object *cwd = jget(params, "cwd");
+        json_object_object_add(
+            plan, "cwd", cwd ? json_object_get(cwd) : json_object_new_null());
+        char *command = quote_command(av);
+        addstr(plan, "commandText", command);
+        free(command);
+        json_object_object_add(plan, "commandPreview", json_object_new_null());
+        json_object *agent = jget(params, "agentId"),
+                    *session = jget(params, "sessionKey");
+        json_object_object_add(plan, "agentId", agent ? json_object_get(agent) : json_object_new_null());
+        json_object_object_add(plan, "sessionKey", session ? json_object_get(session) : json_object_new_null());
+      }
+      if (err) {
+        json_object_put(plan);
+        json_object_put(payload);
+        payload = NULL;
+      } else {
+        json_object_object_add(payload, "plan", plan);
+        json_object *pol = json_object_new_object();
+        addstr(pol, "security", "full");
+        addstr(pol, "ask", approval_mode ? "always" : "off");
+        json_object_object_add(payload, "execPolicy", pol);
+        json_object *cover = json_object_new_object();
+        addbool(cover, "complete", 0);
+        json_object_object_add(cover, "patterns", json_object_new_array());
+        json_object_object_add(payload, "allowAlwaysCoverage", cover);
+      }
     }
   } else if (!strcmp(cmd, "system.run")) {
     json_object *pty = jget(params, "pty"), *env = jget(params, "env");
     json_object *approved = jget(params, "approved");
-    if ((approved && json_object_get_boolean(approved)) ||
-        jstr(params, "approvalSource") || jstr(params, "approvalDecision"))
+    if (approval_mode && !verify_approval(params))
+      err = "SYSTEM_RUN_DENIED: approval missing, changed, or expired";
+    else if (!approval_mode && ((approved && json_object_get_boolean(approved)) ||
+        jstr(params, "approvalSource") || jstr(params, "approvalDecision")))
       err = "approval-backed execution is not supported by this node";
     else if (pty && json_object_get_boolean(pty))
       err = "PTY unsupported";
@@ -656,6 +905,8 @@ static void invoke(json_object *p) {
       err = "environment override rejected";
     else
       payload = run_process(params);
+    if (approval_mode)
+      clear_pending();
   } else
     err = "command unsupported";
   addbool(r, "ok", payload != NULL);
@@ -686,9 +937,11 @@ int main(int argc, char **argv) {
       bootstrap_path = argv[++i];
     else if (!strcmp(argv[i], "--allow-exec"))
       allow = 1;
+    else if (!strcmp(argv[i], "--require-approval"))
+      approval_mode = 1;
     else
       die("usage: tiny-node --url wss://HOST/PATH --state-dir DIR "
-          "[--bootstrap-token-file FILE] --allow-exec");
+          "[--bootstrap-token-file FILE] --allow-exec [--require-approval]");
   }
   if (!url || !state_dir[0] || !allow || parse_url(url))
     die("URL, state dir, and explicit --allow-exec required");
@@ -762,6 +1015,7 @@ int main(int argc, char **argv) {
     }
     SSL_free(tls);
     tls = NULL;
+    clear_pending();
     fprintf(stderr, "tiny-node: WebSocket disconnected; reconnecting\n");
     sleep(1);
   }

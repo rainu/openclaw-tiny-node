@@ -75,6 +75,8 @@ def run():
                 signed='|'.join(['v3',d['id'],p['client']['id'],p['client']['mode'],p['role'],'',str(ts),auth,nonce,p['client']['platform'],p['client']['deviceFamily']])
                 Ed25519PublicKey.from_public_bytes(raw).verify(base64.urlsafe_b64decode(d['signature']+'=='),signed.encode())
                 assert p['commands']==['system.run.prepare','system.run']
+                assert p['caps']==['system']
+                assert p['client']['deviceFamily']=='linux'
                 send_frame(conn,{'type':'res','id':req['id'],'ok':True,'payload':{'type':'hello-ok','auth':{'role':'node','scopes':[],'deviceToken':'mock-token'}}})
                 prepare={'type':'event','event':'node.invoke.request','payload':{'id':'prep','nodeId':d['id'],'command':'system.run.prepare','paramsJSON':json.dumps({'command':['/bin/echo','hello world']})}}
                 send_frame(conn,prepare)
