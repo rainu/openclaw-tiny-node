@@ -5,6 +5,7 @@
 
 #include "approval.h"
 #include "exec.h"
+#include "files.h"
 #include "identity.h"
 #include "protocol.h"
 #include "util.h"
@@ -97,8 +98,8 @@ static int handle_run(json_object *params, int approval_mode, const char *id,
   return 0;
 }
 
-static void send_result(const char *id, const char *node_id,
-                        json_object *payload, const struct invoke_error *err) {
+static int send_result(const char *id, const char *node_id,
+                       json_object *payload, const struct invoke_error *err) {
   json_object *result = json_object_new_object();
   json_add_string(result, "id", id);
   json_add_string(result, "nodeId", node_id);
@@ -113,14 +114,14 @@ static void send_result(const char *id, const char *node_id,
     json_add_string(error, "message", err->message);
     json_object_object_add(result, "error", error);
   }
-  protocol_send_request("node.invoke.result", result);
+  return protocol_send_request("node.invoke.result", result);
 }
 
-void invoke_complete(const char *id, const char *node_id, json_object *result) {
-  send_result(id, node_id, result, NULL);
+int invoke_complete(const char *id, const char *node_id, json_object *result) {
+  return send_result(id, node_id, result, NULL);
 }
 
-void invoke_handle(json_object *request, int approval_mode) {
+void invoke_handle(json_object *request, const struct invoke_policy *policy) {
   const char *id = json_string(request, "id");
   const char *node_id = json_string(request, "nodeId");
   const char *command = json_string(request, "command");
@@ -135,13 +136,19 @@ void invoke_handle(json_object *request, int approval_mode) {
   }
 
   struct invoke_error err = {"INVALID_REQUEST", "command unsupported"};
-  if (!strcmp(command, "system.run.prepare")) {
+  int approval_mode = policy->require_approval;
+  if (policy->allow_exec && !strcmp(command, "system.run.prepare")) {
     json_object *payload = handle_prepare(params, approval_mode, &err);
     send_result(id, node_id, payload, &err);
     json_object_put(payload);
-  } else if (!strcmp(command, "system.run")) {
+  } else if (policy->allow_exec && !strcmp(command, "system.run")) {
     if (!handle_run(params, approval_mode, id, node_id, &err))
       send_result(id, node_id, NULL, &err);
+  } else if (policy->allow_files && files_is_command(command)) {
+    /* File results travel as payloads; failures are {"ok":false,...}. */
+    json_object *payload = files_handle(command, params);
+    send_result(id, node_id, payload, &err);
+    json_object_put(payload);
   } else {
     send_result(id, node_id, NULL, &err);
   }

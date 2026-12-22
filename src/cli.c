@@ -7,21 +7,27 @@
 #include "config.h"
 
 static const char help_text[] =
-    "Usage: " TINY_NODE_NAME " --url URL --state-dir DIR --allow-exec "
-    "[OPTIONS]\n"
+    "Usage: " TINY_NODE_NAME " --url URL --state-dir DIR "
+    "(--allow-exec | --allow-files)... [OPTIONS]\n"
     "\n"
     "Minimal OpenClaw node for small Linux/OpenWrt devices. Connects to an\n"
-    "OpenClaw Gateway over certificate-verified WSS and offers the commands\n"
-    "system.run.prepare and system.run. Runs in the foreground and reconnects\n"
-    "automatically after network loss.\n"
+    "OpenClaw Gateway over certificate-verified WSS, runs commands for it in\n"
+    "parallel and moves files. Runs in the foreground, reports host stats and\n"
+    "reconnects automatically; commands keep running across reconnects.\n"
     "\n"
     "Required:\n"
     "  --url URL                    Gateway URL, wss://HOST[:PORT][/PATH]\n"
     "  --state-dir DIR              Existing directory owned by this user\n"
     "                               with mode 0700; holds device-key.pem and\n"
     "                               device-token\n"
-    "  --allow-exec                 Explicit consent that the Gateway may run\n"
-    "                               processes on this device\n"
+    "\n"
+    "Capabilities (at least one; each is explicit consent):\n"
+    "  --allow-exec                 The Gateway may run processes on this\n"
+    "                               device (system.run.prepare, system.run)\n"
+    "  --allow-files                The Gateway may read, list and write "
+    "files\n"
+    "                               (file.fetch, file.write, dir.list,\n"
+    "                               file.stat), as allowed by its file policy\n"
     "\n"
     "Options:\n"
     "  --bootstrap-token-file FILE  File (owned by this user, mode 0600)\n"
@@ -29,7 +35,8 @@ static const char help_text[] =
     "                               token. Needed only for first pairing or\n"
     "                               re-enrollment\n"
     "  --require-approval           Require a Gateway approval for every\n"
-    "                               command (restricted command subset)\n"
+    "                               command (restricted command subset;\n"
+    "                               needs --allow-exec)\n"
     "  -h, --help                   Show this help and exit\n"
     "  -V, --version                Show the version and exit\n"
     "\n"
@@ -108,6 +115,10 @@ enum cli_result cli_parse(int argc, char **argv, struct options *opts) {
       opts->allow_exec = 1;
       continue;
     }
+    if (!strcmp(arg, "--allow-files")) {
+      opts->allow_files = 1;
+      continue;
+    }
     if (!strcmp(arg, "--require-approval")) {
       opts->require_approval = 1;
       continue;
@@ -136,8 +147,10 @@ enum cli_result cli_parse(int argc, char **argv, struct options *opts) {
     return usage_error("missing required option --url");
   if (!opts->state_dir)
     return usage_error("missing required option --state-dir");
-  if (!opts->allow_exec)
-    return usage_error("missing required option --allow-exec "
-                       "(explicit consent to remote process execution)");
+  if (!opts->allow_exec && !opts->allow_files)
+    return usage_error("missing capability: give --allow-exec and/or "
+                       "--allow-files (explicit consent)");
+  if (opts->require_approval && !opts->allow_exec)
+    return usage_error("--require-approval needs --allow-exec");
   return CLI_RUN;
 }

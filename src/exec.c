@@ -34,6 +34,7 @@ struct job {
   int64_t started_ms, timeout_ms;
   int timed_out, truncated, exited, status;
   char *request_id, *node_id;
+  json_object *result; /* finished but not yet delivered */
 };
 
 static struct job jobs[MAX_JOBS];
@@ -225,7 +226,7 @@ const char *exec_start(json_object *params, const char *request_id,
 int exec_running(void) {
   int count = 0;
   for (int i = 0; i < MAX_JOBS; i++)
-    count += jobs[i].used;
+    count += jobs[i].used && !jobs[i].result;
   return count;
 }
 
@@ -307,6 +308,8 @@ static json_object *build_result(struct job *job) {
 }
 
 static void release(struct job *job) {
+  if (job->result)
+    json_object_put(job->result);
   close_stream(&job->out);
   close_stream(&job->err);
   free(job->out.data);
@@ -318,6 +321,8 @@ static void release(struct job *job) {
 
 /* Timeout, reaping and completion for one job. */
 static void check_job(struct job *job, int64_t now, exec_done_fn done) {
+  if (job->result)
+    return; /* finished, waiting for a connection to deliver the result */
   int64_t elapsed = now - job->started_ms;
   if (!job->timed_out && elapsed > job->timeout_ms) {
     kill(-job->pid, SIGKILL);
@@ -337,9 +342,22 @@ static void check_job(struct job *job, int64_t now, exec_done_fn done) {
     job->exited = 1;
   }
   json_object *result = build_result(job);
-  done(job->request_id, job->node_id, result);
-  json_object_put(result);
-  release(job);
+  if (done(job->request_id, job->node_id, result) == 0) {
+    json_object_put(result);
+    release(job);
+    return;
+  }
+  /* Keep only the result; the slot stays taken until it is delivered. */
+  close_stream(&job->out);
+  close_stream(&job->err);
+  free(job->out.data);
+  free(job->err.data);
+  memset(&job->out, 0, sizeof(job->out));
+  memset(&job->err, 0, sizeof(job->err));
+  job->out.fd = job->err.fd = -1;
+  job->result = result;
+  log_msg("command %s finished while disconnected; result kept",
+          job->request_id);
 }
 
 void exec_service(const struct pollfd *fds, nfds_t count, exec_done_fn done) {
@@ -361,13 +379,9 @@ void exec_service(const struct pollfd *fds, nfds_t count, exec_done_fn done) {
       check_job(&jobs[j], now, done);
 }
 
-void exec_kill_all(void) {
-  for (int j = 0; j < MAX_JOBS; j++) {
-    if (!jobs[j].used)
-      continue;
-    kill(-jobs[j].pid, SIGKILL);
-    waitpid(jobs[j].pid, NULL, 0);
-    log_msg("killed running command %s after disconnect", jobs[j].request_id);
-    release(&jobs[j]);
-  }
+void exec_flush(exec_done_fn done) {
+  for (int j = 0; j < MAX_JOBS; j++)
+    if (jobs[j].used && jobs[j].result &&
+        done(jobs[j].request_id, jobs[j].node_id, jobs[j].result) == 0)
+      release(&jobs[j]);
 }

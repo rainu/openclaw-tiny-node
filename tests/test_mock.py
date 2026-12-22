@@ -22,8 +22,13 @@ ROUTER_BIN = os.environ.get("TINY_TEST_ROUTER_BIN", "/tmp/nyx-tiny-node-armv7")
 
 def send_frame(conn, obj):
     raw = json.dumps(obj, separators=(',', ':')).encode()
-    conn.sendall(bytes([0x81, len(raw) if len(raw) < 126 else 126]) +
-                 (b'' if len(raw) < 126 else struct.pack('!H', len(raw))) + raw)
+    if len(raw) < 126:
+        header = bytes([0x81, len(raw)])
+    elif len(raw) < 65536:
+        header = bytes([0x81, 126]) + struct.pack('!H', len(raw))
+    else:
+        header = bytes([0x81, 127]) + struct.pack('!Q', len(raw))
+    conn.sendall(header + raw)
 
 # node.event requests (host stats) received by the mock, in order.
 EVENTS = []

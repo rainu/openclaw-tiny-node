@@ -29,7 +29,7 @@ def main():
     for flag in ('--help', '-h'):
         result = run(flag)
         expect(result, 0, 'Usage: tiny-node', 'stdout')
-        for option in ('--url', '--state-dir', '--allow-exec',
+        for option in ('--url', '--state-dir', '--allow-exec', '--allow-files',
                        '--bootstrap-token-file', '--require-approval',
                        '--version', 'First pairing', 'Exit status'):
             assert option in result.stdout, option
@@ -43,7 +43,9 @@ def main():
     expect(run(), 64, 'missing required option --url')
     expect(run('--url', URL), 64, 'missing required option --state-dir')
     expect(run('--url', URL, '--state-dir', '/tmp'), 64,
-           'missing required option --allow-exec')
+           'missing capability')
+    expect(run('--url', URL, '--state-dir', '/tmp', '--allow-files',
+               '--require-approval'), 64, 'needs --allow-exec')
     expect(run('--url'), 64, "option '--url' requires a value")
     expect(run('--url='), 64, "option '--url' requires a value")
     expect(run('--url', URL, '--url', URL), 64, 'given more than once')

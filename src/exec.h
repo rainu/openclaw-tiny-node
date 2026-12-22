@@ -12,10 +12,13 @@
 
 #include <json-c/json.h>
 
-/* Called once per finished command with its system.run result object;
- * the callee does not take ownership of result. */
-typedef void (*exec_done_fn)(const char *request_id, const char *node_id,
-                             json_object *result);
+/*
+ * Called with a finished command's system.run result object (not owned by
+ * the callee). Return 0 once delivered; non-zero keeps the result for a
+ * later exec_flush(), e.g. while the Gateway connection is down.
+ */
+typedef int (*exec_done_fn)(const char *request_id, const char *node_id,
+                            json_object *result);
 
 /* 1 if argv is a JSON array of 1..MAX_ARGV strings. */
 int exec_valid_argv(json_object *argv);
@@ -37,7 +40,7 @@ char *exec_quote_command(json_object *argv);
 const char *exec_start(json_object *params, const char *request_id,
                        const char *node_id);
 
-/* Number of commands currently running. */
+/* Number of commands still running (not counting undelivered results). */
 int exec_running(void);
 
 /* Append pollfds for all open output pipes; returns how many were added. */
@@ -46,7 +49,10 @@ nfds_t exec_poll_fds(struct pollfd *fds, nfds_t cap);
 /* Read ready output, enforce timeouts and report finished commands. */
 void exec_service(const struct pollfd *fds, nfds_t count, exec_done_fn done);
 
-/* Kill every running command without reporting (connection lost). */
-void exec_kill_all(void);
+/*
+ * Retry delivery of results kept while disconnected. Commands keep running
+ * across reconnects; a finished command holds its slot until delivered.
+ */
+void exec_flush(exec_done_fn done);
 
 #endif

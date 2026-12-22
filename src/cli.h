@@ -9,6 +9,7 @@ struct options {
   const char *state_dir;
   const char *bootstrap_token_file;
   int allow_exec;
+  int allow_files;
   int require_approval;
 };
 

@@ -8,7 +8,8 @@
  *
  * One poll() loop multiplexes the Gateway socket and the output pipes of all
  * running commands, so commands run in parallel and the connection (pings,
- * new requests) stays responsive while they run.
+ * new requests) stays responsive while they run. Commands keep running when
+ * the connection drops; their results are delivered after reconnecting.
  */
 #define _XOPEN_SOURCE 700
 #include <errno.h>
@@ -37,10 +38,21 @@
 
 struct session {
   char *bootstrap_token; /* "" once a device token exists */
-  int approval_mode;
+  struct invoke_policy policy;
   int connected;         /* hello-ok received on the current connection */
   int64_t next_stats_ms; /* monotonic time of the next host stats report */
 };
+
+/* The one session; read by deliver() when a command finishes. */
+static struct session session;
+
+/*
+ * exec_done_fn: send a finished command's result while connected. Without a
+ * connection the result is kept and sent by exec_flush() after reconnecting.
+ */
+static int deliver(const char *id, const char *node_id, json_object *result) {
+  return session.connected ? invoke_complete(id, node_id, result) : -1;
+}
 
 static int64_t monotonic_ms(void) {
   struct timespec ts;
@@ -85,6 +97,8 @@ static int handle_hello(struct session *s, json_object *frame) {
   }
   s->connected = 1;
   log_msg("connected, id %.12s...", identity_device_id());
+  /* Results of commands that finished while disconnected. */
+  exec_flush(deliver);
   /* Report immediately, then every HOST_STATS_INTERVAL_MS. */
   s->next_stats_ms = monotonic_ms();
   return 0;
@@ -112,10 +126,11 @@ static int handle_frame(struct session *s, json_object *frame) {
       return -1;
     }
     return protocol_send_connect(nonce, json_object_get_int64(ts),
-                                 s->bootstrap_token);
+                                 s->bootstrap_token, s->policy.allow_exec,
+                                 s->policy.allow_files);
   }
   if (s->connected && !strcmp(event, "node.invoke.request"))
-    invoke_handle(payload, s->approval_mode);
+    invoke_handle(payload, &s->policy);
   return 0;
 }
 
@@ -160,7 +175,20 @@ static void run_session(struct session *s) {
          (fds[0].revents & (POLLIN | POLLHUP | POLLERR))) &&
         receive_frame(s))
       return;
-    exec_service(fds + 1, count - 1, invoke_complete);
+    exec_service(fds + 1, count - 1, deliver);
+  }
+}
+
+/* Wait ms milliseconds while keeping running commands serviced. */
+static void idle(int64_t ms) {
+  int64_t until = monotonic_ms() + ms;
+  struct pollfd fds[2 * MAX_JOBS];
+  for (int64_t left; (left = until - monotonic_ms()) > 0;) {
+    nfds_t count = exec_poll_fds(fds, 2 * MAX_JOBS);
+    int64_t wait = exec_running() && left > 100 ? 100 : left;
+    if (poll(fds, count, (int)wait) < 0 && errno != EINTR)
+      return;
+    exec_service(fds, count, deliver);
   }
 }
 
@@ -199,20 +227,22 @@ int main(int argc, char **argv) {
     log_msg("no device token yet; the Gateway will reject the connection "
             "unless a bootstrap token is given (see --help)");
 
-  struct session session = {.bootstrap_token = bootstrap,
-                            .approval_mode = opts.require_approval};
+  session.bootstrap_token = bootstrap;
+  session.policy =
+      (struct invoke_policy){.allow_exec = opts.allow_exec,
+                             .allow_files = opts.allow_files,
+                             .require_approval = opts.require_approval};
   unsigned failures = 0;
   for (;;) {
     if (transport_connect(&url) == 0) {
       run_session(&session);
       transport_close();
-      /* Results of running commands can no longer be delivered. */
-      exec_kill_all();
       approval_clear();
       if (session.connected) {
+        session.connected = 0;
         failures = 0;
         log_msg("WebSocket disconnected; reconnecting");
-        sleep(1);
+        idle(1000);
         continue;
       }
       log_msg("Gateway session ended before handshake; retrying");
@@ -221,6 +251,6 @@ int main(int argc, char **argv) {
     }
     if (failures < MAX_BACKOFF_SHIFT)
       failures++;
-    sleep(1U << failures);
+    idle(1000LL << failures);
   }
 }

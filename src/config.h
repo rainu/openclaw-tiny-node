@@ -13,7 +13,10 @@
 #define CLIENT_PLATFORM "linux"
 
 /* Limits for untrusted input and process output. */
-#define MAX_FRAME_BYTES 1048576
+/* Largest WebSocket message: a 16 MiB file.write is ~22.4 MiB as base64. */
+#define MAX_FRAME_BYTES (24 * 1024 * 1024)
+/* Largest file moved by file.fetch / file.write. */
+#define MAX_FILE_BYTES (16 * 1024 * 1024)
 #define MAX_OUTPUT_BYTES 200000
 #define MAX_ARGV 128
 #define MAX_TOKEN_BYTES 512

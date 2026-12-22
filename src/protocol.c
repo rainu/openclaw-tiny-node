@@ -26,15 +26,14 @@ int protocol_send_request(const char *method, json_object *params) {
   return rc;
 }
 
-static json_object *string_array(const char *const *items) {
-  json_object *array = json_object_new_array();
+static void append_strings(json_object *array, const char *const *items) {
   for (; *items; items++)
     json_object_array_add(array, json_object_new_string(*items));
-  return array;
 }
 
 int protocol_send_connect(const char *nonce, int64_t ts,
-                          const char *bootstrap_token) {
+                          const char *bootstrap_token, int allow_exec,
+                          int allow_files) {
   const char *token = identity_token();
   int use_bootstrap = !token[0];
   const char *auth = use_bootstrap ? bootstrap_token : token;
@@ -53,9 +52,20 @@ int protocol_send_connect(const char *nonce, int64_t ts,
   }
   identity_sign(payload, (size_t)n, signature, sizeof(signature));
 
-  static const char *const caps[] = {"system", NULL};
-  static const char *const commands[] = {"system.run.prepare", "system.run",
-                                         NULL};
+  static const char *const exec_commands[] = {"system.run.prepare",
+                                              "system.run", NULL};
+  static const char *const file_commands[] = {"file.fetch", "file.write",
+                                              "dir.list", "file.stat", NULL};
+  json_object *caps = json_object_new_array();
+  json_object *commands = json_object_new_array();
+  if (allow_exec) {
+    json_object_array_add(caps, json_object_new_string("system"));
+    append_strings(commands, exec_commands);
+  }
+  if (allow_files) {
+    json_object_array_add(caps, json_object_new_string("file"));
+    append_strings(commands, file_commands);
+  }
   json_object *params = json_object_new_object();
   json_object_object_add(params, "minProtocol",
                          json_object_new_int(PROTOCOL_VERSION));
@@ -72,8 +82,8 @@ int protocol_send_connect(const char *nonce, int64_t ts,
 
   json_add_string(params, "role", "node");
   json_object_object_add(params, "scopes", json_object_new_array());
-  json_object_object_add(params, "caps", string_array(caps));
-  json_object_object_add(params, "commands", string_array(commands));
+  json_object_object_add(params, "caps", caps);
+  json_object_object_add(params, "commands", commands);
   json_object_object_add(params, "permissions", json_object_new_object());
 
   json_object *auth_obj = json_object_new_object();

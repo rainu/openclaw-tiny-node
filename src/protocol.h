@@ -10,10 +10,12 @@
 int protocol_send_request(const char *method, json_object *params);
 
 /*
- * Answer a connect.challenge: sign it with the device key and authenticate
- * with the stored device token, or with bootstrap_token before pairing.
+ * Answer a connect.challenge: sign it with the device key, authenticate with
+ * the stored device token (or bootstrap_token before pairing) and declare
+ * the commands enabled by --allow-exec / --allow-files.
  */
 int protocol_send_connect(const char *nonce, int64_t ts,
-                          const char *bootstrap_token);
+                          const char *bootstrap_token, int allow_exec,
+                          int allow_files);
 
 #endif

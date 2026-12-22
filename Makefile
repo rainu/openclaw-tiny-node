@@ -33,6 +33,8 @@ test: $(NATIVE)
 	TINY_NODE_BIN=$(abspath $(NATIVE)) python3 tests/test_mock.py
 	TINY_NODE_BIN=$(abspath $(NATIVE)) python3 tests/test_approval.py
 	TINY_NODE_BIN=$(abspath $(NATIVE)) python3 tests/test_parallel.py
+	TINY_NODE_BIN=$(abspath $(NATIVE)) python3 tests/test_files.py
+	TINY_NODE_BIN=$(abspath $(NATIVE)) python3 tests/test_resume.py
 
 format:
 	clang-format -i $(SOURCES) $(HEADERS)
