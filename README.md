@@ -1,91 +1,154 @@
 # openclaw-tiny-node
 
-Experimental, small OpenClaw protocol-v4 process node for ARMv7/musl OpenWrt.
+A minimal [OpenClaw](https://github.com/openclaw/openclaw) node for small
+Linux devices such as OpenWrt routers. It connects to an OpenClaw Gateway and
+lets the Gateway run non-interactive processes on the device
+(`system.run.prepare` / `system.run`), just like `exec host=node` on a full
+node, in a **~33 KB** executable.
 
-**Status:** foreground prototype, not a persistent service. The stripped router
-executable is **27,996 bytes** (2026-12-22 refactor build). This excludes
-the four shared libraries already present on the test router: `libssl.so.3`, `libcrypto.so.3`,
-`libjson-c.so.5`, and musl `libc.so`. The earlier libc-only `hello.c` was 3,204
-bytes; it is only a platform smoke test.
+- Certificate-verified WSS, Ed25519 device identity, OpenClaw protocol v4
+- Gateway pairing with a one-time bootstrap token, persisted device token
+- Automatic reconnect with backoff
+- argv execution without an implicit shell; stdout, stderr, exit code,
+  timeout and output truncation are reported back
+- Optional `--require-approval` mode with per-command Gateway approval for a
+  restricted command subset
 
-The client uses certificate-verified WSS, an Ed25519 device key and protocol-v4
-challenge signature, a device token kept in a mode-0600 file, and advertises
-`system.run.prepare`/`system.run`. It runs an argv vector without implicit
-shell evaluation and returns stdout, stderr, exit code, timeout and truncation.
-The state directory must already exist, be owned by the process user and have
-mode 0700. `--allow-exec` explicitly opts into remote process execution. The
-Gateway still gates pairing, the approved command surface and its own exec
-tool policy.
+**Status:** experimental. Runs in the foreground; there is no packaged
+OpenWrt service yet. See [Limitations](#limitations).
 
-It reconnects after transport loss with bounded retry backoff and the same
-signed device identity and persisted token. This was verified on the router
-against a mock Gateway. The node still processes one request at a time; it
-intentionally **does not** support stdin, PTY, interactive cancellation,
-streaming progress, or node-local allowlists. A per-command timeout kills
-the process group. OpenClaw's ordinary system.run request is an argv-based,
-non-interactive operation, so stdin is not required for that path.
+## Requirements
 
-Optional `--require-approval` advertises local `security=full, ask=always`.
-It accepts a trusted Gateway's explicit approval only when the one outstanding
-prepared plan matches exact argv, cwd, agent/session and environment, the local
-policy snapshot is unchanged, and the executable content and cwd identity have
-not drifted. The plan is single-use and expires after 30 minutes. For normal
-OpenClaw `exec host=node`, only **simple whitespace-separated shell input**
-can be converted to direct argv; quotes, redirection, pipelines, variables,
-command chaining and other shell syntax are rejected. BusyBox is restricted to
-`echo`, `printf`, `true`, `false`, `id`, and `uname` applets in this mode.
-Approval modes such as forwarded auto-review or ask-fallback and full upstream
-allowlist/script/interpreter binding are not implemented. This is a conservative
-subset, not full parity with OpenClaw's node-host approval engine. Without this
-flag the original explicit `--allow-exec` full/off mode remains available and
-approval-backed requests are rejected. Do not use this as an unattended or
-generally trusted production node yet.
+On the device: Linux with `libssl.so.3`, `libcrypto.so.3` (OpenSSL 3),
+`libjson-c.so.5` and a CA bundle. The router build targets ARMv7 Cortex-A9
+hard-float musl (OpenWrt `mvebu/cortexa9`) and links only those libraries plus
+libc. It has been verified on OpenWrt 25.12.5 with OpenSSL 3.5.7.
 
-## Source style
+## Usage
 
-Readability takes priority over squeezing the C source: the size target applies
-to the compiled ARM binary (under 1 MB), not to source line count. Keep the
-checked-in code formatted with `clang-format` using `.clang-format`. The
-`goto fail` in TLS setup is an intentional shared C cleanup path for partially
-initialized resources; avoid replacing it with duplicated cleanup.
+```
+tiny-node --url URL --state-dir DIR --allow-exec [OPTIONS]
+```
 
-## Build
+| Option | Meaning |
+| --- | --- |
+| `--url URL` | Gateway URL, `wss://HOST[:PORT][/PATH]` (required) |
+| `--state-dir DIR` | Existing directory, owned by the user, mode `0700`; holds `device-key.pem` and `device-token` (required) |
+| `--allow-exec` | Explicit consent that the Gateway may run processes here (required) |
+| `--bootstrap-token-file FILE` | Mode-`0600` file with a one-time bootstrap token; only for first pairing or re-enrollment |
+| `--require-approval` | Ask the Gateway to approve every command (restricted subset, see below) |
+| `-h`, `--help` | Show all options, the pairing steps and exit codes |
+| `-V`, `--version` | Show the version |
 
-Build and run tools in the isolated playground, not in the Gateway container.
-`build-armv7.sh` needs the matching OpenWrt SDK (for musl/crt), Clang/lld 21,
-ARM binutils, Python 3, compatible OpenSSL/json-c headers, and target shared
-library files for symbol discovery. Pass these as `OPENWRT_SDK`,
-`OPENSSL_HEADERS`, `JSON_HEADERS`, `SSL_LIB`, `CRYPTO_LIB`, and `JSON_LIB`.
-The libraries themselves are **not** bundled with the executable. OpenWrt's
-package ELFs omit section headers, so `link-stubs.py` builds temporary,
-symbol-only link stubs with the matching SONAMEs. The stubs must never be
-deployed. Verify the resulting ELF's interpreter, `NEEDED` list, and runtime
-behavior on the exact target. The test build used OpenSSL 3.6 headers and ran
-against OpenWrt OpenSSL 3.5.7; do not assume future ABI compatibility.
+Value options also accept `--opt=VALUE`. Tokens are **never** accepted as
+command-line arguments, where they would be visible in the process list.
+`SSL_CERT_FILE` / `SSL_CERT_DIR` override the CA certificates.
 
-`test_mock.py` verifies TLS, challenge signature, prepare and process responses,
-token persistence, reconnect, environment handling and rejection of dangerous env keys.
-`test_approval.py` verifies plan binding, failed/missing grants, replay denial,
-simple shell conversion, and rejection of shell operators. Locally run both
-tests after compiling `tiny-node-native`. For the
-router test, copy only the ARM binary to `/tmp`, then run the test from the Pi
-with `TINY_TEST_PI_DNS`, `TINY_TEST_PI_BIND`, and `TINY_TEST_ROUTER_SSH` set to
-the appropriate local values and `python3 test_mock.py --router` or
-`python3 test_approval.py --router`. The router
-test uses only `/tmp`; it does not pair with a real Gateway.
+Exit status: `0` help/version, `1` fatal local error (state dir, key or token
+files), `2` the Gateway rejected the connection (not paired, token revoked),
+`64` invalid command line. Network errors never end the process; it retries
+with a backoff of 2, 4, … up to 32 seconds.
 
-## Gateway integration status
+## First pairing
 
-On 2026-12-22, a temporary router process paired with the real Gateway over
-verified WSS. The declared `system.run.prepare`/`system.run` surface was
-approved separately. Gateway `exec host=node` executed `echo Hello World`
-on the router and returned `Hello World` in full/off mode. The same check
-passed again with the 27,996-byte refactor build. The test did not install a
-service or alter router configuration. In `--require-approval` mode, a real Gateway exec produced a
-pending per-command approval, but the tool call timed out before human
-resolution; **approved live execution remains unverified**. Native and router
-mock tests cover the approval path only. Pairing leaves a Gateway device record
-until explicitly removed. Do not copy tokens or private keys into Git, CLI
-arguments, logs, or the model context. When a short-lived bootstrap response
-must be written to a temporary file, create it with mode 0600 from the start;
-remove it immediately after enrollment.
+1. **Create the state directory** on the device:
+   ```sh
+   mkdir -m 700 /etc/tiny-node
+   ```
+2. **Get a bootstrap token** from the Gateway: `openclaw devices join-code`
+   mints a short-lived, single-use node onboarding code that carries it.
+   Write only the bootstrap token into a private file without passing it on
+   a command line, e.g. `umask 077; cat > /tmp/tiny-node.bootstrap`, paste,
+   then press Ctrl-D.
+3. **Start the node** with the bootstrap file:
+   ```sh
+   tiny-node --url wss://gateway.example/ --state-dir /etc/tiny-node \
+     --bootstrap-token-file /tmp/tiny-node.bootstrap --allow-exec
+   ```
+   On first start the node creates its Ed25519 key in the state directory and
+   requests pairing.
+4. **Approve on the Gateway** in two separate steps:
+   - the device pairing request (`openclaw devices list`, then
+     `openclaw devices approve`, or the Control UI), and
+   - the node's command surface `system.run.prepare` and `system.run`
+     (`openclaw nodes pending`, then `openclaw nodes approve`).
+
+   Check with `openclaw nodes status` that the node is connected and lists
+   both commands.
+5. The Gateway issues a **device token**, which the node stores in
+   `DIR/device-token`. **Delete the bootstrap file**; from now on start
+   without `--bootstrap-token-file`.
+
+If the device is removed on the Gateway or its token is rotated, the node
+exits with status `2`. Re-enroll with a fresh bootstrap token (step 2–4); the
+device key in the state directory is kept, so the device id stays the same.
+
+## Running commands
+
+With the node connected, the Gateway can run commands on it like on any
+node, for example `exec host=node` with this node selected. Each request is
+executed as an argv vector, with `cwd`, `env` (loader and interpreter hooks
+such as `PATH`, `LD_*`, `PYTHONPATH` are rejected) and `timeoutMs` (default
+30 min, max 60 min). stdin is `/dev/null`; on timeout the whole process group
+is killed. Output is capped at 200,000 bytes in total. Requests are handled
+one at a time.
+
+The Gateway's own exec policy still applies. In the default mode the node
+reports `security=full, ask=off`, i.e. it trusts the Gateway's decision.
+
+### `--require-approval`
+
+The node reports `ask=always` and only executes a command that the Gateway
+explicitly approved for exactly the plan the node prepared:
+
+- argv, working directory, agent/session and environment must match;
+- the executable is pinned by path **and content hash**, the working
+  directory by device/inode; any change in between denies the run;
+- a plan is single-use, only one can be pending, and it expires after
+  30 minutes or on disconnect.
+
+To keep this binding sound, only a conservative subset is accepted: an
+absolute path to a regular, non-writable, non-script executable, no shell or
+interpreter (`sh`, `python`, `awk`, …), BusyBox only for `echo`, `printf`,
+`true`, `false`, `id`, `uname`. Shell input from `exec` is accepted only if it
+is plain whitespace-separated words; quotes, pipes, redirection, variables and
+command chaining are rejected.
+
+## Security notes
+
+- `--allow-exec` hands remote process execution to the Gateway with the
+  privileges of the node's user. Run it as a dedicated, unprivileged user where
+  the device allows that.
+- The state directory and token files are checked for owner and mode on every
+  start; the node refuses to use them if they are too open.
+- Never put tokens or the device key into Git, command lines, logs or chat.
+- Pairing leaves a device record on the Gateway until it is removed there.
+
+## Limitations
+
+- Foreground process only; no OpenWrt package or procd service yet.
+- No stdin, PTY, streaming output or interactive cancellation.
+- `--require-approval` is a conservative subset of OpenClaw's node-host
+  approval engine (no allowlists, auto-review or ask-fallback).
+- WebSocket support is minimal: text frames only, no fragmentation, no
+  proxy, no IPv6 literal in `--url`.
+
+## Building and testing
+
+```sh
+make            # native build: build/tiny-node-native
+make test       # CLI, mock Gateway and approval tests
+make armv7      # router build: build/tiny-node-armv7
+```
+
+The router build needs the OpenWrt SDK and a few inputs; see
+[docs/development.md](docs/development.md) for the toolchain, the source
+layout and how to test on a real router.
+
+## Verification status
+
+On 2026-12-22 the 33,140-byte router build passed the native and router mock
+tests and, paired with a real Gateway, executed `echo Hello World` on the
+router via `exec host=node` in the default mode. A human-approved run in
+`--require-approval` mode against a real Gateway has not been verified yet;
+that path is covered by the mock tests only.
